@@ -40,7 +40,7 @@ export interface OrgExported {
 }
 
 export function orgExport(args: Args, say: (line: string) => void): number {
-  if (args.flags.relay !== undefined)
+  if (args.flags.relay !== undefined || args.flags.instance !== undefined)
     throw new Usage(
       "Exporting through a relay is not built yet. Run this on the relay's own machine, against its data directory: " + USAGE,
     );

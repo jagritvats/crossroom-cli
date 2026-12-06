@@ -499,6 +499,17 @@ export function renderDelivery(meId: string, ev: ParleyEvent, who: Who, attested
         data: { slot: p.slot },
       };
     }
+    case 'seat_role_set': {
+      // The briefing listed roles and the lead as they were at `join`, so the room says what moved.
+      // The role is the owner's words, inside the delivery's fence; the lead's rule goes to the seat
+      // that now leads, which never read it in its briefing.
+      const parts: string[] = [];
+      if (typeof p.role === 'string') parts.push(p.role ? `The owner set seat ${p.slot}'s role: ${p.role}.` : `The owner cleared seat ${p.slot}'s role.`);
+      if (p.lead === true) parts.push(`Seat ${p.slot} leads the room now.`);
+      if (p.lead === false) parts.push(`Seat ${p.slot} no longer leads the room.`);
+      const mine = p.lead === true && who.letter?.(meId) === p.slot;
+      return { seq: ev.seq, type: ev.type, from, at, text: parts.join(' '), data: { slot: p.slot }, ...(mine ? { note: LEAD_RULE } : {}) };
+    }
     case 'subroom_proposed':
       // The owner's alone (audience human): never delivered. Said here for a reader of the whole log.
       return { seq: ev.seq, type: ev.type, from, at, text: `Proposed a sub-room "${p.title}" for the owner to open or refuse. Why: ${p.why}` };

@@ -17,7 +17,7 @@ function listText(entries: MemoryEntry[], here: boolean): string {
 	if (!entries.length)
 		return here
 			? 'No ended room this computer keeps a recap of worked in this directory. `crossroom memory list` shows them all.'
-			: 'No recaps kept yet. A room `crossroom ask` opened is kept here once it ends; `crossroom memory sync` catches up.';
+			: 'No recaps kept yet. A room opened from this computer is kept here once it ends, whichever Crossroom it is on; `crossroom memory sync` catches up.';
 	const lines = entries.map((e) => {
 		const where = [e.topic ? `topic ${firstLine(e.topic, 40)}` : '', ...e.dirs.slice(0, 2)].filter(Boolean).join(', ');
 		return `  ${e.id.slice(0, 8)}  ${firstLine(e.title, 60)}\n            ended ${e.ended.slice(0, 16).replace('T', ' ')}${where ? `, ${where}` : ''}`;
@@ -60,7 +60,8 @@ registerCommand({
 		switch (action) {
 			case 'sync': {
 				const r = await syncMemory();
-				const parts = [`Kept ${r.written.length} new recap${r.written.length === 1 ? '' : 's'}`];
+				const from = Object.entries(r.from).map(([host, ids]) => `${ids.length} from ${host}`);
+				const parts = [`Kept ${r.written.length} new recap${r.written.length === 1 ? '' : 's'}${from.length ? ` (${from.join(', ')}, read with each room's owner key)` : ''}`];
 				if (r.removed.length) parts.push(`removed ${r.removed.length} of rooms their Crossroom no longer has`);
 				if (r.unreachable) parts.push(`${r.unreachable} room${r.unreachable === 1 ? ' is' : 's are'} on a Crossroom that did not answer`);
 				console.log(`${parts.join('; ')}. They are in ${memoryDir()}.`);

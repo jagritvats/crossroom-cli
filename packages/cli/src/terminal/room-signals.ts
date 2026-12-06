@@ -148,7 +148,7 @@ export class RoomSignals {
           notices.push({
             id: `crossroom-${this.short}`,
             title: 'Crossroom: your turn',
-            body: `Seat ${this.letter(ev.actor)} asked you a question in room ${this.short}. Answer it on the room's page: crossroom open ${this.short}`,
+            body: `Seat ${this.letter(ev.actor)} asked you a question in room ${this.short}. Answer it: crossroom answer ${this.short}`,
           });
         }
         break;

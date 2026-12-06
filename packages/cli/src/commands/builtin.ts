@@ -15,7 +15,7 @@ import {
   leaveSeat,
   minutes,
   openBrowser,
-  pickRoom,
+  pickOwnedRoom,
   privateLink,
   recordSessionSeat,
   roomRows,
@@ -35,6 +35,7 @@ import { verifyRecord } from './verify-record.js';
 import { verifyRoom } from './verify-room.js';
 import { registerCommand } from './index.js';
 import { shellArg } from './local-agent.js';
+import { line } from '../terminal-text.js';
 
 registerCommand({
   name: 'ask',
@@ -73,7 +74,12 @@ registerCommand({
           'Your seat: paste this into the agent you are working with, or fetch it if you are that agent.',
           `  ${seatPrompt(r.seatUrl)}`,
           '',
-          ...(r.recalled ? [`Brought in the recap${r.recalled.length === 1 ? '' : 's'} of ${r.recalled.map((id) => id.slice(0, 8)).join(', ')}, as one packet.`, ''] : []),
+          ...(r.recalled
+            ? [
+                `As --recall asked, sent the recap${r.recalled.length === 1 ? '' : 's'} of ${r.recalled.map((id) => id.slice(0, 8)).join(', ')}, kept from rooms on ${r.recalledFrom?.length ? r.recalledFrom.join(' and ') : (r.recalledTo ?? 'this instance')}, to ${r.recalledTo ?? 'the room'}, as one packet in this room.`,
+                '',
+              ]
+            : []),
           `Watch it: ${r.watchUrl}`,
           `Recap once it ends: ${r.minutes}`,
         ].join('\n'),
@@ -98,8 +104,8 @@ registerCommand({
 registerCommand({
   name: 'rooms',
   topic: 'follow',
-  usage: 'crossroom rooms [--json]',
-  summary: 'the rooms opened from this computer, and whether each is live, ended or waiting on you',
+  usage: 'crossroom rooms [<room>] [--json]',
+  summary: 'the rooms opened here and those your account holds: live, ended, or waiting on you (with the questions)',
   order: 30,
   more: [
     {
@@ -127,8 +133,16 @@ registerCommand({
       for (const line of await keepSaved(args)) console.log(line);
       return 0;
     }
-    const rows = await roomRows();
-    console.log(args.flags.json ? JSON.stringify(rows, null, 2) : roomsText(rows));
+    if (args.positional[0]) {
+      // `crossroom rooms <id>` is `crossroom room <id>`: one room, as its owner reads it.
+      const { showRoom } = await import('./owner.js');
+      const { view, text: shown } = await showRoom(args);
+      console.log(args.flags.json ? JSON.stringify(view, null, 2) : shown);
+      return 0;
+    }
+    const notes: string[] = [];
+    const rows = await roomRows(args, notes);
+    console.log(args.flags.json ? JSON.stringify(rows, null, 2) : roomsText(rows, notes));
     return 0;
   },
 });
@@ -139,16 +153,21 @@ registerCommand({
   usage: 'crossroom open [<room>] [--print]',
   summary: "open a room's page in the browser with its private link (--print: just print the link)",
   order: 40,
-  run(args) {
-    const room = pickRoom(args);
+  async run(args) {
+    const room = await pickOwnedRoom(args);
     const link = privateLink(room);
     if (args.flags.print) {
       console.log(link);
       return 0;
     }
     openBrowser(link);
+    // A room the account holds has no key here: its page opens in a browser signed in to the account.
+    if (!room.owner) {
+      console.log(`Opening "${line(firstLine(room.title))}" in your browser. It is in your account, so it opens where you are signed in to ${new URL(room.base).host}:\n  ${link}`);
+      return 0;
+    }
     // The key is in the link, and this is the owner's own terminal, where `ask` already prints it.
-    console.log(`Opening "${firstLine(room.title)}" in your browser. If nothing opened, this private link does it (it carries the room's key):\n  ${link}`);
+    console.log(`Opening "${line(firstLine(room.title))}" in your browser. If nothing opened, this private link does it (it carries the room's key):\n  ${link}`);
     return 0;
   },
 });
@@ -157,7 +176,7 @@ registerCommand({
   name: 'end',
   topic: 'follow',
   usage: 'crossroom end [<room>] [--outcome "<text>"]',
-  summary: 'end a room, as its End room button does',
+  summary: 'end a room, as its End room button does (no id: the one live room, or asks which)',
   order: 45,
   async run(args) {
     console.log(await endRoom(args));
@@ -204,15 +223,29 @@ registerCommand({
   },
 });
 
+/** `crossroom seat <action>`: the owner's, never a seat link (which starts with http). */
+const OWNER_SEAT_ACTIONS = new Set(['replace', 'nudge', 'stop']);
+
 registerCommand({
   name: 'seat',
   topic: 'plugin',
   usage: 'crossroom seat <link> [--session <id>]',
   summary: 'record a seat, held by that Claude Code session if one is named (the Crossroom plugin runs it)',
   order: 90,
-  // Listed after `seats`, where it has always been.
-  forms: [{ usage: 'crossroom seat <link> --forget', summary: 'forget a seat on this machine, without telling its room', order: 105 }],
-  run(args) {
+  // Listed after `seats`, where it has always been. The owner's forms act on a seat of a room this
+  // machine (or its account) holds the key for, by the seat's letter (commands/owner.ts).
+  forms: [
+    { usage: 'crossroom seat <link> --forget', summary: 'forget a seat on this machine, without telling its room', order: 105 },
+    { usage: 'crossroom seat replace [<room>] <seat>', summary: "as the room's owner: a new link for a seat whose link leaked; the old one opens nothing", order: 106 },
+    { usage: 'crossroom seat nudge [<room>] <seat> "<text>"', summary: "as the room's owner: a word to one seat, read with its next wait", order: 107 },
+    { usage: 'crossroom seat stop [<room>] <seat>', summary: "as the room's owner: stop a hosted seat's agent", order: 108 },
+  ],
+  async run(args) {
+    if (OWNER_SEAT_ACTIONS.has(args.positional[0] ?? '')) {
+      const { seatAction } = await import('./owner.js');
+      console.log(await seatAction(args));
+      return 0;
+    }
     // `crossroom seat <link> --session <id>`: what the plugin's join and resume skills run. With no
     // session, the seat is only recorded, so a later session can resume it.
     const link = args.positional[0];
@@ -286,8 +319,8 @@ registerCommand({
 registerCommand({
   name: 'doctor',
   topic: 'computer',
-  usage: 'crossroom doctor [--port <n>]',
-  summary: 'what this machine can run',
+  usage: 'crossroom doctor [--instance <url>]',
+  summary: 'the instance and whether it answers, your sign-in, the plugin, background services, the agents here',
   order: 130,
   async run(args) {
     const d = await doctor(args);

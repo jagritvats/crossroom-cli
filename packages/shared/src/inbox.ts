@@ -14,14 +14,13 @@
 import { z } from 'zod';
 
 /**
- * The twelve kinds. `assignment`, `artifact_review` and `action_due` are the workspace's (behind the `workspace`
- * flag): a proposed assignment to an account, an artifact revision waiting for a review, and a
- * work item or action past its review point.
- * The first eight: `dead_step` is for a project's lead team: a step of a
- * playbook run whose job ran out of attempts, so the run failed. It resolves on a retry, on a
- * cancel, or after `DEAD_STEP_DAYS`.
+ * The seventeen kinds, each named in `INBOX_REF` by what its `ref` is. The workspace's (behind the
+ * `workspace` flag) are `assignment`, `artifact_review`, `action_due`, `comment_approval`,
+ * `room_wants_agent`, `room_closed_out` and `minutes_proposed`. `dead_step` is for a project's lead
+ * team: a step of a playbook run whose job ran out of attempts, so the run failed. It resolves on a
+ * retry, on a cancel, or after `DEAD_STEP_DAYS`.
  */
-export const InboxKind = z.enum(['owner_question', 'held_packet', 'gate', 'ruling', 'stale_fact', 'waiting_invite', 'seat_attention', 'dead_step', 'assignment', 'artifact_review', 'action_due', 'comment_approval', 'room_wants_agent', 'question_for_team']);
+export const InboxKind = z.enum(['owner_question', 'held_packet', 'gate', 'ruling', 'stale_fact', 'waiting_invite', 'seat_attention', 'dead_step', 'assignment', 'artifact_review', 'action_due', 'comment_approval', 'room_wants_agent', 'question_for_team', 'room_closed_out', 'lane_item_filed', 'minutes_proposed']);
 export type InboxKind = z.infer<typeof InboxKind>;
 
 /** Whether an item of a kind blocks a room or a run until someone acts, and so escalates. */
@@ -45,6 +44,10 @@ export const BLOCKING: Readonly<Record<InboxKind, boolean>> = {
   room_wants_agent: false,
   // A room across a connection waits for a person on the team; it goes on without them, on its clock.
   question_for_team: false,
+  // An ended room's close-out, a lane item filed and proposed minutes want a person's eye; nothing stops for them.
+  room_closed_out: false,
+  lane_item_filed: false,
+  minutes_proposed: false,
 };
 
 /** Days a `dead_step` item stays open with nobody retrying or cancelling its run. */
@@ -66,6 +69,9 @@ export const INBOX_REF: Readonly<Record<InboxKind, string>> = {
   comment_approval: 'a proposed GitHub comment waiting for an editor or admin to approve it (`wcm_...`)',
   room_wants_agent: "a project room with an open seat for a member's own agent (the room's id)",
   question_for_team: "another organisation's question across a connection waiting for a person on one of the account's teams (`<org>:<question>`)",
+  room_closed_out: "an ended project room whose seats left actions nobody made work from (the room's id)",
+  lane_item_filed: "a lane item one side filed that waits on the other side's person (the item's id)",
+  minutes_proposed: "a meeting whose proposed minutes wait for its host to accept or decline them (the meeting's id)",
 };
 
 /** Minutes an item stays unread before an email goes. */
@@ -98,6 +104,27 @@ export interface InboxItem {
   projectTab?: 'work' | 'artifacts' | 'meetings';
   /** The object in that tab the item is about, so the link opens it and not the list. */
   projectObject?: InboxObject;
+  /**
+   * What the item is about, in words, for an item in a project the caller may read: looked up as the
+   * list is answered (routes/inbox.ts), through the caller's own access to the project, and never
+   * stored with the item. Absent for a room outside a project, whose owner key stays in the browser.
+   */
+  about?: InboxAbout;
+}
+
+/**
+ * An item's words, read through the caller's project access. `room`, `text` and the meeting's title
+ * are participants' or members' words: shown as text, never as markup.
+ */
+export interface InboxAbout {
+  /** The project's name. */
+  project?: string;
+  /** The room's title. */
+  room?: string;
+  /** The question asked, the claim to settle, the lane item's title, or the meeting's title. */
+  text?: string;
+  /** An ended room's close-out, counted. */
+  closeOut?: { decided: number; todo: number; open: number };
 }
 /**
  * What a workspace item points at inside its project: a work item, an artifact and the revision waiting,

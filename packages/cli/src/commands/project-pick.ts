@@ -14,9 +14,12 @@
 import { createReadStream, statSync } from 'node:fs';
 import type { OrgDetail, ProjectView } from '@parley/shared/org';
 import type { WorkspacesResult, WorkspaceSummary } from '@parley/shared/work';
-import { LINE_BREAK } from '@parley/shared/text';
 import { type Args, text, Usage } from '../cli.js';
 import { call, type FetchLike } from './relay-call.js';
+import { line } from '../terminal-text.js';
+
+/** One line, or several, of participant-written text, made safe for a terminal (terminal-text.ts). */
+export { block, line } from '../terminal-text.js';
 
 /** The most projects a command that looks through all of them asks about: each is one request. */
 export const MAX_PROJECTS_SEARCHED = 25;
@@ -37,22 +40,6 @@ export interface Client {
 
 export const get = <T>(c: Client, path: string) => call<T>(c.relay, c.token, c.fetchImpl, 'GET', path);
 
-/** A character as it prints: itself, or a space where it is a control, a separator or a bidirectional override. */
-function safeChar(ch: string): string {
-  const cp = ch.codePointAt(0) ?? 0;
-  const blank = cp < 0x20 || (cp >= 0x7f && cp <= 0x9f) || cp === 0x2028 || cp === 0x2029 || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2066 && cp <= 0x2069);
-  return blank ? ' ' : ch;
-}
-
-/** One line of participant-written text: breaks and controls become spaces, so it cannot start a line of its own. */
-export const line = (s: string): string => [...s].map(safeChar).join('').replace(/\s+/g, ' ').trim();
-
-/** Several lines of participant-written text: line breaks kept (any kind becomes a newline), every other control blanked. */
-export const block = (s: string): string =>
-  s
-    .split(LINE_BREAK)
-    .map((l) => [...l].map(safeChar).join('').trimEnd())
-    .join('\n');
 
 /** The projects of every workspace the account is in (or of the one `--workspace` names), most recent workspaces first as the relay lists them. */
 export async function listProjects(c: Client, workspace?: string): Promise<ProjectRef[]> {

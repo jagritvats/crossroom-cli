@@ -284,6 +284,17 @@ export const ROLE_MAX = 160;
  */
 export const ROLE_BY_TEAM = '(described by its team)';
 
+/** The outcome the owner's End button writes when the owner typed none. */
+export const OWNER_ENDED = 'Ended by the owner.';
+/**
+ * Whether a room's outcome is the stock sentence the owner's End button wrote, now or before it was
+ * reworded: it says only that the owner ended the room, which the recap and the timeline say already.
+ */
+export const isStockOwnerEnd = (outcome: string | null | undefined): boolean => {
+  const s = outcome?.trim();
+  return s === OWNER_ENDED || s === 'Ended by the session owner.';
+};
+
 /**
  * A role as it is stored and printed: collapsed to one line (`oneLine`) and clipped to `ROLE_MAX`
  * UTF-16 units, never between the halves of a surrogate pair. The owner's role and a standing seat's

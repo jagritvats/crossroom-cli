@@ -5,7 +5,7 @@
  * custody. Then the room is on the Rooms page in any browser signed in to that account, and kept as long as the account holds it.
  *
  * - Only to the instance that issued the room, and only with the account's own credential for
- *   that instance: `CROSSROOM_API_KEY` when the instance it names (`--relay`, `CROSSROOM_URL`, else
+ *   that instance: `CROSSROOM_API_KEY` when the instance it names (`--instance`, `CROSSROOM_URL`, else
  *   the hosted one) is the room's, else the token `crossroom login` kept for exactly that origin.
  *   A machine signed in nowhere, or elsewhere, sends nothing.
  * - Never fails the command. A refusal or a network failure is one line on stderr, and the room
@@ -158,7 +158,7 @@ export async function keepSaved(args: Args, o: { fetchImpl?: FetchLike; env?: No
     const cred = credentialForInstance(args, base, env);
     const n = `${group.length} room${group.length === 1 ? '' : 's'}`;
     if (!cred) {
-      lines.push(`${n} on ${host}: this computer is not signed in there. Run \`crossroom login --relay ${base}\`, then this again.`);
+      lines.push(`${n} on ${host}: this computer is not signed in there. Run \`crossroom login --instance ${base}\`, then this again.`);
       continue;
     }
     const r = await keepRooms(base, cred.token, group, o.fetchImpl);

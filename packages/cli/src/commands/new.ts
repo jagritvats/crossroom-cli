@@ -22,7 +22,9 @@ import { launchSeats, resumedSessions } from './launch.js';
 import { resumeSpecs } from './local-sessions.js';
 import { resolveBin } from '../runners/adapters.js';
 import { line } from './project-pick.js';
-import { privateLinkOf, type Seats, watchRoom } from './watch.js';
+import { privateLinkOf, type Seats, signallerFor, watchRoom } from './watch.js';
+import { answerHint } from './owner-events.js';
+import type { Signaller } from '../terminal/room-signals.js';
 import type { ParleyEvent } from '@parley/shared';
 import { chosenInstance, signedIn } from './relay-call.js';
 import { HOUSE_ROLE, HOUSE_SEAT_NAME } from '@parley/shared/house';
@@ -218,7 +220,7 @@ export function personLines(r: NewResult, { hint = null, following = false }: { 
   return [
     `Room "${r.title}" is open on ${instanceHost(r.instance)} (${r.roomId}).`,
     '',
-    'Watch it in your browser (the only way back in, and private to you):',
+    'Watch it in your browser (private to you; crossroom open gets you back to it):',
     `  ${r.watchUrl}`,
     '',
     'Paste one line into each agent, a seat each:',
@@ -232,12 +234,48 @@ export function personLines(r: NewResult, { hint = null, following = false }: { 
   ];
 }
 
-/** What the person following a room reads for an event, or null for one they needn't see. Counts messages in `tally`. */
-export function followLine(ev: ParleyEvent, seats: Seats, tally: { messages: number }): string | null {
+/** What following a room keeps between events: the messages so far, and which seats were marked away. */
+export interface FollowTally {
+  messages: number;
+  /** The room's short id, for the commands a line names. */
+  room?: string;
+  /** Each seat's last attention mark, so "back at it" is said only after one. */
+  marked?: Map<string, string>;
+}
+
+const MARK_WORDS: Record<string, string> = {
+  approval: 'is waiting for its user to approve a step',
+  question: 'is asking its user something',
+  away: 'stepped away',
+  'side-room': 'is in a side room',
+};
+
+/**
+ * What the person following a room reads for an event, or null for one they needn't see. Counts
+ * messages in `tally`. A question to the owner is printed whole, with the command that answers it;
+ * a seat waiting on its own user, or stepping away, is said as it changes.
+ */
+export function followLine(ev: ParleyEvent, seats: Seats, tally: FollowTally): string | null {
   const p = (ev.payload ?? {}) as Record<string, unknown>;
   const seat = seats.get(ev.actor);
   const who = seat ? `${slotLetter(seat.slot)}${seat.name ? ` (${line(firstLine(seat.name, 40))})` : ''}` : 'An agent';
+  const room = tally.room ?? ev.sessionId.slice(0, 8);
   switch (ev.type) {
+    case 'context_requested': {
+      if (p.to !== 'human' || p.declined === true || typeof p.requestId !== 'string') return null;
+      const what = typeof p.what === 'string' ? line(firstLine(p.what, 300)) : '';
+      const why = typeof p.why === 'string' && p.why ? `\n    Why: ${line(firstLine(p.why, 200))}` : '';
+      return `  ${who} asks you: ${what}${why}\n    Answer: ${answerHint(room, p.requestId)}`;
+    }
+    case 'participant_attention': {
+      const marked = (tally.marked ??= new Map());
+      const kind = typeof p.kind === 'string' ? p.kind : null;
+      const was = marked.get(ev.actor);
+      if (kind) marked.set(ev.actor, kind);
+      else marked.delete(ev.actor);
+      if (kind) return `  ${who} ${MARK_WORDS[kind] ?? 'is busy'}.`;
+      return was ? `  ${who} is back at it.` : null;
+    }
     case 'participant_joined':
       return `  ${who} joined.`;
     case 'session_started':
@@ -265,11 +303,16 @@ export function followLine(ev: ParleyEvent, seats: Seats, tally: { messages: num
  */
 export async function followRoom(
   r: NewResult,
-  { fetchImpl = fetch, write = (s: string) => process.stdout.write(`${s}\n`), signal }: { fetchImpl?: typeof fetch; write?: (s: string) => void; signal?: AbortSignal } = {},
+  {
+    fetchImpl = fetch,
+    write = (s: string) => process.stdout.write(`${s}\n`),
+    signal,
+    signals = null,
+  }: { fetchImpl?: typeof fetch; write?: (s: string) => void; signal?: AbortSignal; signals?: Signaller | null } = {},
 ): Promise<'ended' | 'stopped' | 'lost'> {
   const target = privateLinkOf(r.watchUrl);
   if (!target) return 'lost';
-  const tally = { messages: 0 };
+  const tally: FollowTally = { messages: 0, room: r.roomId.slice(0, 8) };
   let ended = false;
   try {
     await watchRoom(
@@ -281,6 +324,8 @@ export async function followRoom(
         fetchImpl,
         write,
         signal,
+        // The terminal's title, notices and status follow the room as `crossroom watch` shows them.
+        signals,
         render: (ev, seats) => {
           if (ev.type === 'session_ended') ended = true;
           return followLine(ev, seats, tally);
@@ -294,18 +339,20 @@ export async function followRoom(
 }
 
 /** Follow in this terminal until the room ends or Ctrl-C, which stops following and leaves the room running. */
-async function followInTerminal(r: NewResult): Promise<void> {
+async function followInTerminal(r: NewResult, args: Args): Promise<void> {
   const stop = new AbortController();
   const onInt = () => stop.abort();
   process.once('SIGINT', onInt);
   console.log('');
+  const signals = await signallerFor(r.roomId, args);
   try {
-    const how = await followRoom(r, { signal: stop.signal });
+    const how = await followRoom(r, { signal: stop.signal, signals });
     const short = r.roomId.slice(0, 8);
     if (how === 'ended') console.log(`Recap: crossroom recap ${short}`);
     else console.log(`${how === 'stopped' ? 'Stopped showing arrivals' : 'The stream closed'}. The room keeps running; follow it with crossroom watch ${short}`);
   } finally {
     process.off('SIGINT', onInt);
+    signals?.stop();
   }
 }
 
@@ -438,7 +485,7 @@ export function houseLines(r: NewResult): string[] {
   return [
     `Room "${r.title}" is open on ${instanceHost(r.instance)} (${r.roomId}), with Crossroom's agent (beta) in seat B.`,
     '',
-    'Watch it in your browser (the only way back in, and private to you):',
+    'Watch it in your browser (private to you; crossroom open gets you back to it):',
     `  ${r.watchUrl}`,
     '',
     'Paste this line into your agent:',
@@ -485,10 +532,10 @@ registerCommand({
   topic: 'start',
   synopsis: 'crossroom new "<topic>"',
   usage: 'crossroom new ["<what the room is for>"]',
-  summary: 'open a room; you take seat A, or --launch and --resume fill the seats',
+  summary: "open a room; at a terminal you get every seat's line, an agent running it takes seat A",
   more: [
-    { usage: '[--seats <n>] [--name <you>] [--relay <url>] [--json]', summary: 'the instance: --relay, else CROSSROOM_URL, else the hosted one' },
-    { usage: '[--agent]', summary: "take seat A and print its briefing (at a terminal you get every seat's line)" },
+    { usage: '[--seats <n>] [--name <you>] [--instance <url>] [--json]', summary: 'the instance: --instance, else CROSSROOM_URL, else the hosted one' },
+    { usage: '[--agent]', summary: 'take seat A and print its briefing, even at a terminal' },
     { usage: '[--no-seat]', summary: "take no seat anywhere; every seat's line comes back (with --json, for a program, without the private link)" },
     { usage: '[--no-follow]', summary: 'at a terminal, print the lines and exit instead of showing arrivals until the room ends' },
     { usage: '[--sparse]', summary: "packets reach the others as cards they search and open (a team's shared context)" },
@@ -559,7 +606,7 @@ registerCommand({
       const r = await newRoom(args, fetch, { forPerson: true });
       const following = followsHere(args);
       console.log(personLines(r, { hint: launchHint(args), following }).join('\n'));
-      if (following) await followInTerminal(r);
+      if (following) await followInTerminal(r, args);
       return 0;
     }
     const r = await newRoom(args);

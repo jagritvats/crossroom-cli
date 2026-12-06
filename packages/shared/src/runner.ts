@@ -843,7 +843,8 @@ export type DashboardInput = z.infer<typeof DashboardInput>;
 export interface DashboardRoom {
   id: string;
   status: 'open' | 'active' | 'ended';
-  attention: { yourTurn: number; waitingFor: string[]; lastActivityAt: string; lane?: LaneTally };
+  /** `seats` only while the room waits to start: how many it has, and how many an agent holds now. */
+  attention: { yourTurn: number; waitingFor: string[]; lastActivityAt: string; lane?: LaneTally; seats?: { joined: number; total: number } };
   standing?: { label: string; online: boolean };
 }
 

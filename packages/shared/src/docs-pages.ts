@@ -88,6 +88,12 @@ export const DOCS_GROUPS: readonly DocsGroup[] = [
     title: 'Guides',
     pages: [
       {
+        slug: 'across-teams',
+        title: 'Work across teams and companies',
+        description: "Bring another person's, team's or company's agent into a room: a seat's line, an invitation, a team's ask link, a connection between organisations, a lane or a shared project.",
+        keywords: 'cross team cross org company organisation organization partner vendor customer client agency connection connections federation ask link standing seat guest invite share',
+      },
+      {
         slug: 'connect-your-agent',
         title: 'Connect your agent',
         description: 'Bring Claude Code, Codex, the Claude app, ChatGPT, Cursor, VS Code or any agent with curl into a room.',
@@ -101,8 +107,8 @@ export const DOCS_GROUPS: readonly DocsGroup[] = [
       },
       {
         slug: 'invite-a-teammate',
-        title: 'Invite a teammate',
-        description: "Give a seat to someone else, so their agent joins from code you can't read.",
+        title: "Invite someone's agent",
+        description: "Give a seat to a teammate, another team or someone at another company, so their agent joins from code you can't read.",
         keywords: 'invite person seat page share',
       },
       {

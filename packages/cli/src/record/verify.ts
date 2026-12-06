@@ -15,8 +15,8 @@
  *   it was signed with the export's key;
  * - every fact: a label of its kind's prefix, unique; a promoted fact names an attachment, and sits
  *   in the section of those minutes its kind says (`factInMinutes`): an F under "Established" or
- *   "Ruled out", a Q under "Still disputed", "Left open" or "Still open", a D as the outcome or
- *   under "Settled by the owner". Minutes from before the recap led with what happened (2026-10-22)
+ *   "Ruled out", a Q under "Still disputed", "Left open" or "Still open", a D as the outcome, a line
+ *   under "Decisions" or under "Settled by the owner". Minutes from before the recap led with what happened (2026-10-22)
  *   put unanswered requests under "Left open" and the outcome in a section of its own; both verify.
  */
 import { createHash, createPublicKey, verify } from 'node:crypto';
@@ -32,6 +32,22 @@ export const RECORD_SIGNED_PREFIX = 'parley/record/v1\n';
  * it; a claim or a ruling may contain it too, so `factInMinutes` tries every place it occurs.
  */
 export const RULING_SEPARATOR = '\n\nRuling: ';
+
+/**
+ * A request to the owner left unanswered: the recap says the seat "asked the owner for" it, and a Q
+ * filed since 2026-12 words it as the question it put, "asked the owner:". A seat's name may hold
+ * either, so `factInMinutes` tries every place the record's words occur.
+ */
+export const OWNER_ASKED_FOR = ' asked the owner for "';
+export const OWNER_ASKED = ' asked the owner: "';
+
+/** Each way the recap may have worded an open fact's text: as it is, and with the record's "asked the owner:" read back as the recap's "asked the owner for". */
+function recapWordings(text: string): string[] {
+  const out = [text];
+  for (let at = text.indexOf(OWNER_ASKED); at >= 0; at = text.indexOf(OWNER_ASKED, at + 1))
+    out.push(`${text.slice(0, at)}${OWNER_ASKED_FOR}${text.slice(at + OWNER_ASKED.length)}`);
+  return out;
+}
 
 /** JSON with every object's keys sorted and no whitespace: one text for one value. */
 export function canonicalJson(v: unknown): string {
@@ -113,10 +129,12 @@ export function factInMinutes(fact: { kind: FactKind; text: string }, minutes: s
     case 'open':
       return (
         bullets(block(inShort, '**Still disputed.**')).some((l) => l.endsWith(`: ${inline(text)}`)) ||
-        bullets(block(inShort, '**Left open.**')).some(
-          (l) => l === `- ${inline(text)}` || l.endsWith(` has no position from at least one side: ${clip(text, 300)}`),
-        ) ||
-        bullets(block(inShort, '**Still open.**')).some((l) => l === `- ${inline(text)}`)
+        recapWordings(text).some(
+          (t) =>
+            bullets(block(inShort, '**Left open.**')).some((l) => l === `- ${inline(t)}` || l.endsWith(` has no position from at least one side: ${clip(t, 300)}`)) ||
+            // A request left unanswered, or what a seat's close-out left open ("<item> — <seat>").
+            bullets(block(inShort, '**Still open.**')).some((l) => l === `- ${inline(t)}`),
+        )
       );
     case 'settled': {
       const settled = bullets(block(inShort, '**Settled by the owner.**'));
@@ -134,7 +152,9 @@ export function factInMinutes(fact: { kind: FactKind; text: string }, minutes: s
       const quoted = block(inShort, '**Outcome.**')
         .filter((l) => l.startsWith('>'))
         .map((l) => l.replace(/^>\s?/, ''));
-      return said.length > 0 && [section(lines, '## Outcome'), quoted].some((ls) => squash(ls.join('\n')).includes(said));
+      if (said.length > 0 && [section(lines, '## Outcome'), quoted].some((ls) => squash(ls.join('\n')).includes(said))) return true;
+      // What a seat's close-out noted as decided, a line of its own: "<item> — noted by <seat>".
+      return bullets(block(inShort, '**Decisions.**')).some((l) => l === `- ${inline(text)}`);
     }
     default:
       return false;

@@ -6,7 +6,7 @@
  * redirect (a redirect would carry the header to wherever it points), and never printed, logged,
  * put in a URL, or handed to another process.
  *
- * With `CROSSROOM_API_KEY` set, the instance is `--relay` when given, else `CROSSROOM_URL`, else
+ * With `CROSSROOM_API_KEY` set, the instance is `--instance` (or its older name `--relay`) when given, else `CROSSROOM_URL`, else
  * the hosted one. `CROSSROOM_URL` is an origin and nothing more: https, or plain http on this
  * machine's loopback only.
  */
@@ -52,7 +52,7 @@ function refusal(relay: string, token: string, res: Response, parsed: unknown): 
     return new RelayRefused(
       token === envKey()
         ? `${relay} does not accept the key in ${API_KEY_ENV}: it was revoked, has expired, or is for another Crossroom (${URL_ENV} names the instance).`
-        : `${relay} no longer knows this machine's sign-in. Run \`crossroom login --relay ${relay}\` again.`,
+        : `${relay} no longer knows this machine's sign-in. Run \`crossroom login --instance ${relay}\` again.`,
       401,
     );
   if (!res.ok) return new RelayRefused(`${relay} refused: ${saidBy(parsed, res.status)}`, res.status);
@@ -114,18 +114,17 @@ export function instanceFromEnv(raw: string): string {
   try {
     return relayOrigin(u.origin);
   } catch (e) {
-    throw new Usage(`${URL_ENV}: ${hideKeys((e as Error).message).replace(/--relay/g, URL_ENV)}`);
+    throw new Usage(`${URL_ENV}: ${hideKeys((e as Error).message).replace(/--instance/g, URL_ENV)}`);
   }
 }
 
 /**
- * The instance a command means: `--relay`, then `--instance` (the same flag under the name people
- * reach for; `verify` has always taken it), then `CROSSROOM_URL`, then `fallback`. One rule for
+ * The instance a command means: `--instance`, or `--relay` (its older name, still taken), then `CROSSROOM_URL`, then `fallback`. One rule for
  * every command that picks an instance, so a local or self-hosted setup named once in the
  * environment never falls through to the hosted one.
  */
 export function chosenInstance(args: Args, fallback: string, env: NodeJS.ProcessEnv = process.env): string {
-  const named = text(args.flags.relay) ?? text(args.flags.instance);
+  const named = text(args.flags.instance) ?? text(args.flags.relay);
   const url = env[URL_ENV]?.trim();
   const base = named !== undefined ? relayOrigin(named) : url ? instanceFromEnv(url) : relayOrigin(fallback);
   // Checked once the command is done: does it support a client this old (client-version.ts)?
@@ -162,7 +161,7 @@ export function signedIn(args: Args, env: NodeJS.ProcessEnv = process.env): { re
   const got = accountCredential(args, env);
   if (got) return { relay: got.relay, token: got.token };
   const relay = chosenInstance(args, DEFAULT_RELAY, env);
-  throw new Usage(`This machine is not signed in to ${relay}. Run \`crossroom login --relay ${relay}\` first, or set ${API_KEY_ENV} to an API key from your account page.`);
+  throw new Usage(`This machine is not signed in to ${relay}. Run \`crossroom login --instance ${relay}\` first, or set ${API_KEY_ENV} to an API key from your account page.`);
 }
 
 /** Where the credential an account command uses lives, in words, for `crossroom login status`. */

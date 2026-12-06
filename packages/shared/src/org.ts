@@ -366,6 +366,13 @@ export interface ProjectRoom {
   createdBy: string;
   endedAt: string | null;
   /**
+   * The room's title, for a reader of the project: present for every room still going and the newest
+   * few ended ones (`NAMED_ENDED_ROOMS`), absent for an end-to-end room or one whose key doesn't open.
+   */
+  title?: string;
+  /** How many seats it has, and how many an agent holds now (joined and not left). */
+  seats?: { joined: number; total: number };
+  /**
    * Present only on a lane (@parley/shared/lane): its open items and which side each waits on, counted
    * from plain columns as the dashboard does (`laneTallies`), so nothing sealed is read for it.
    */

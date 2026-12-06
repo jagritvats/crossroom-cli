@@ -209,6 +209,8 @@ export interface RoomAttention {
   lastActivityAt: string;
   /** In a lane only: its open items and which side they wait on (`tallyLane`). */
   lane?: LaneTally;
+  /** While the room waits to start: how many seats it has, and how many an agent holds now. */
+  seats?: { joined: number; total: number };
 }
 export type RoomSummary = Session & { attention?: RoomAttention };
 
@@ -400,6 +402,11 @@ export const EventType = z.enum([
   // role?, lead? }, the seat as the owner set it up and the room's seat count after it. Audience
   // 'all': every agent is told, since its briefing listed the seats as they were at its `join`.
   'seat_added',
+  // The owner changed a seat's role or the room's lead in a live room (the server's `setSeatRole`).
+  // Payload: { slot, role?, lead? }, naming only what moved (`role: ''` cleared it; `lead: true` made
+  // this seat the lead, `false` took the lead from it). Audience 'all': every agent's briefing listed
+  // the roles as they were at its `join`.
+  'seat_role_set',
   // A standing seat's team is holding one of its packets for review, or has decided on it
   // (the server's `noteHold`). Payload: { holdId, kind, bytes, why } when held, and
   // { holdId, resolution } when decided. Shape only: the packet itself never reaches the relay

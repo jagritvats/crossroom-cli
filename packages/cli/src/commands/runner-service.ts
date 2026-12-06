@@ -85,16 +85,19 @@ export type ServiceEnv = Partial<Record<(typeof ENV_KEYS)[number], string>>;
 // ---------------------------------------------------------------- what the service runs
 
 /**
- * The three things `crossroom` keeps running on a person's computer.
- * They stay three processes, because each holds different credentials and answers to a different
+ * The things `crossroom` keeps running on a person's computer.
+ * They stay separate processes, because each holds different credentials and answers to a different
  * peer, and each is its own service of the system's own manager, which restarts it on its own:
  *
  * - `runner`: the team's runner (`runner start`), outbound only, which others' agents depend on;
  * - `server`: rooms on this computer (`serve`, port 4747), the same code the hosted instance runs;
+ * - `wake`: `crossroom wake`, which tells a Claude Code session when its seat has something waiting
+ *   while nobody waits on it (commands/wake.ts). It reads the seats this computer holds
+ *   (`claude-seats.json`) and the status of each, and listens on nothing;
  * - `host`: Crossroom Code's managed chats (`host run`, port 4748), which is retired. Its unit is
  *   still named here so `crossroom background status` and `uninstall` find one an install left.
  */
-export type Piece = 'runner' | 'server' | 'host';
+export type Piece = 'runner' | 'server' | 'wake' | 'host';
 
 interface PieceInfo {
   /** The service id's stem: `crossroom-<piece>`. */
@@ -135,6 +138,16 @@ export const PIECES: Record<Piece, PieceInfo> = {
     terminal: 'crossroom serve',
     log: 'server.log',
   },
+  wake: {
+    stem: 'crossroom-wake',
+    task: 'Crossroom wake',
+    description: 'Crossroom wake: tells a Claude Code session when its seat has something waiting',
+    writtenBy: 'crossroom background install',
+    removedBy: 'crossroom background uninstall',
+    stopTimeoutS: 10,
+    terminal: 'crossroom wake',
+    log: 'wake.log',
+  },
   host: {
     stem: 'crossroom-host',
     task: 'Crossroom Code',
@@ -152,9 +165,9 @@ export const SERVER_PORT = 4747;
 export const HOST_PORT = 4748;
 
 export interface ServiceSpec {
-  /** `crossroom-runner`, or `crossroom-runner-<hash>` for a runner home other than the default; `crossroom-server`, `crossroom-host`. */
+  /** `crossroom-runner`, or `crossroom-runner-<hash>` for a runner home other than the default; `crossroom-server`, `crossroom-wake`, `crossroom-host`. */
   id: string;
-  /** The service's working directory, absolute: the runner's home, the data directory, or the host's directory. */
+  /** The service's working directory, absolute: the runner's home, the data directory, or the wake's or the host's directory. */
   home: string;
   /** node, its options and the crossroom script, all absolute. */
   program: string[];
@@ -173,6 +186,7 @@ export function serviceArgv(s: ServiceSpec): string[] {
   const tail = ['--service-env', s.envFile];
   if (s.piece === 'server') return [...s.program, 'serve', '--service', '--port', String(s.port ?? SERVER_PORT), ...tail];
   if (s.piece === 'host') return [...s.program, 'host', 'run', '--service', '--port', String(s.port ?? HOST_PORT), ...tail];
+  if (s.piece === 'wake') return [...s.program, 'wake', '--service', ...tail];
   return [...s.program, 'runner', 'start', '--service', ...tail];
 }
 
@@ -185,11 +199,11 @@ export function serviceId(home: string, homedir: string, platform: ServicePlatfo
   return `crossroom-runner-${createHash('sha256').update(norm(abs), 'utf8').digest('hex').slice(0, 8)}`;
 }
 
-/** launchd's label for a service id: `dev.crossroom.runner` (or `.server`, `.host`), with the id's hash after a dot. */
+/** launchd's label for a service id: `dev.crossroom.runner` (or `.server`, `.wake`, `.host`), with the id's hash after a dot. */
 export const launchdLabel = (id: string) => id.replace(/^crossroom-/, 'dev.crossroom.').replace(/-([0-9a-f]{8})$/, '.$1');
 /** The Windows task's name for a service id. */
 export const taskName = (id: string) =>
-  id.replace(/^crossroom-(runner|server|host)/, (_m, p: Piece) => PIECES[p].task).replace(/-([0-9a-f]{8})$/, ' $1');
+  id.replace(/^crossroom-(runner|server|wake|host)/, (_m, p: Piece) => PIECES[p].task).replace(/-([0-9a-f]{8})$/, ' $1');
 
 const LOADER_OPTS = new Set(['--import', '--require', '-r', '--loader', '--experimental-loader']);
 const isAbsoluteSpecifier = (v: string) => path.isAbsolute(v) || path.win32.isAbsolute(v) || v.startsWith('file:');
@@ -637,7 +651,7 @@ export interface UnitTarget {
   piece: Piece;
   /** Its working directory: the runner's home, the data directory, or the host's directory. */
   home: string;
-  /** The data directory a server or a host reads; the runner's comes from PARLEY_DATA, as it always has. */
+  /** The data directory a server, the wake or a host reads; the runner's comes from PARLEY_DATA, as it always has. */
   dataDir?: string;
   /** The port a server or a host listens on. */
   port?: number;
@@ -698,7 +712,7 @@ export function planUnit(t: UnitTarget, io: ServiceIo, o: { visible?: boolean; n
     home: abs,
     program: serviceProgram(io),
     envFile: P.join(abs, SERVICE_ENV_FILE),
-    ...(t.piece === 'runner' ? {} : { piece: t.piece, port: t.port ?? (t.piece === 'server' ? SERVER_PORT : HOST_PORT) }),
+    ...(t.piece === 'runner' ? {} : t.piece === 'wake' ? { piece: t.piece } : { piece: t.piece, port: t.port ?? (t.piece === 'server' ? SERVER_PORT : HOST_PORT) }),
   };
   const pathVar = io.env.PATH ?? io.env.Path ?? '';
   const data = t.piece === 'runner' ? io.env.PARLEY_DATA?.trim() : t.dataDir;

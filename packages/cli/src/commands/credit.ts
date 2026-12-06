@@ -66,7 +66,7 @@ export async function credit(args: Args, fetchImpl: FetchLike = realFetch): Prom
 registerCommand({
   name: 'credit',
   topic: 'workspace',
-  usage: 'crossroom credit [--relay <url>] [--json]',
+  usage: 'crossroom credit [--instance <url>] [--json]',
   summary: "(beta) your credit for Crossroom's agent, and the offer you can still claim",
   order: 175,
   forms: [{ usage: 'crossroom credit claim [--workspace <id>]', summary: '(beta) claim the offer, into your personal workspace unless named', order: 176 }],

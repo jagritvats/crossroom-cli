@@ -3,22 +3,28 @@
  * computer's Crossroom kept running from login, by the system's own service manager, with the
  * system's own notices.
  *
- * The two pieces stay two processes, each its own service (runner-service.ts, `Piece`):
+ * The pieces stay separate processes, each its own service (runner-service.ts, `Piece`):
  * - `server`, rooms on this computer (`crossroom serve`, port 4747);
+ * - `wake`, `crossroom wake`: a Claude Code session told when its seat has something waiting while
+ *   nobody waits on it. It needs the seats a session recorded from inside itself, with its
+ *   messaging socket (`claude-seats.json`), which is why it runs here, beside the person's own
+ *   sessions, and never in the plugin's hooks (the Stop hook runs on every turn of every session);
  * - `runner`, the team's runner (`crossroom runner start`), the same service `crossroom runner
  *   service install` sets up, so the two commands never run it twice.
  *
  * Each holds different credentials and answers to a different peer: the server is the code the
- * hosted instance runs, open to anyone holding a room's token; the runner is outbound only and is the
- * team's egress line. A crash or a restart of one never takes the other with it, and the service
- * manager restarts each on its own. What they share is the way they are installed, inspected and
- * removed: this command.
+ * hosted instance runs, open to anyone holding a room's token; the wake reads seats' statuses and
+ * writes only to this user's own sessions' sockets; the runner is outbound only and is the team's
+ * egress line. A crash or a restart of one never takes another with it, and the service manager
+ * restarts each on its own. What they share is the way they are installed, inspected and removed:
+ * this command.
  *
- * A third piece, `host`, ran Crossroom Code's managed chats, which is retired: a
+ * A fourth piece, `host`, ran Crossroom Code's managed chats, which is retired: a
  * computer that installed its service sees it in `status`, and `uninstall` removes it.
  *
- * `install` sets up the pieces this computer uses: the server always, the runner once it has seats.
- * `--only` names them instead. Each service's env file
+ * `install` sets up the pieces this computer uses: the server where this build carries one, the wake
+ * always (it idles while no seat carries a session address), the runner once it has seats. `--only`
+ * names them instead. Each service's env file
  * carries `PARLEY_OS_NOTICES=1` unless `--no-notices`, and each piece then raises the system's own
  * notice about its own work (os-notice.ts).
  */
@@ -49,9 +55,9 @@ import {
 } from './runner-service.js';
 
 /** The pieces `install` sets up. */
-export const ALL_PIECES: readonly Piece[] = ['server', 'runner'];
+export const ALL_PIECES: readonly Piece[] = ['server', 'wake', 'runner'];
 /** Every piece a service may be left for: `host` is Crossroom Code's, which only `status` and `uninstall` still see. */
-const EVERY_PIECE: readonly Piece[] = ['server', 'host', 'runner'];
+const EVERY_PIECE: readonly Piece[] = ['server', 'host', 'wake', 'runner'];
 
 /** Where this computer's Crossroom keeps each piece, and what is set up. */
 export interface BackgroundPlace {
@@ -62,10 +68,13 @@ export interface BackgroundPlace {
 }
 
 export const hostDir = (data: string) => path.join(data, 'managed-chats');
+/** The wake's own directory, for its service's files and its log: the data directory holds the server's. */
+export const wakeDir = (data: string) => path.join(data, 'wake');
 
 export function targetOf(piece: Piece, place: Pick<BackgroundPlace, 'dataDir' | 'runnerHome'>): UnitTarget {
   if (piece === 'runner') return { piece, home: place.runnerHome };
   if (piece === 'host') return { piece, home: hostDir(place.dataDir), dataDir: place.dataDir, port: HOST_PORT };
+  if (piece === 'wake') return { piece, home: wakeDir(place.dataDir), dataDir: place.dataDir };
   return { piece, home: place.dataDir, dataDir: place.dataDir, port: SERVER_PORT };
 }
 
@@ -95,7 +104,7 @@ export function chosenPieces(
       throw new Usage('This crossroom has no server to run: it opens rooms on an instance, app.crossroom.dev unless you name another. `--only runner` sets up the runner.');
     return { pieces: ALL_PIECES.filter((p) => only.includes(p)), left: [] };
   }
-  const pieces: Piece[] = hasServer ? ['server'] : [];
+  const pieces: Piece[] = hasServer ? ['server', 'wake'] : ['wake'];
   const left: string[] = [];
   if (place.runner?.seats.length) pieces.push('runner');
   else left.push('The runner has no seats here; `crossroom agents setup` sets one up.');
@@ -110,8 +119,8 @@ export interface InstalledPiece {
   envText: string;
   /** Its log, once it runs. */
   log: string;
-  /** Whether it answered within a few seconds of starting; absent for a dry run. */
-  answering?: boolean;
+  /** Whether it answered within a few seconds of starting; null for the wake, which nothing asks; absent for a dry run. */
+  answering?: boolean | null;
 }
 
 export interface BackgroundInstall {
@@ -125,6 +134,10 @@ export interface LiveChecks {
   server(): Promise<boolean>;
   runner(): Promise<boolean | null>;
 }
+
+/** Whether a piece answers right now: the wake listens on nothing, so only its service manager can say. */
+const answers = (piece: Piece, live: LiveChecks): Promise<boolean | null> =>
+  piece === 'server' ? live.server() : piece === 'runner' ? live.runner() : Promise.resolve(null);
 
 /** How long `install` waits for each piece it started to answer. */
 export const START_WAIT_MS = 20_000;
@@ -161,7 +174,8 @@ export async function installBackground(
         ? 'The runner has no seats yet, so its service would only stop again. Add one first: crossroom agents add <label>=<dir>. Nothing was set up.'
         : 'The runner is not set up here: `crossroom agents setup` (or `crossroom runner init`) sets it up. Nothing was set up.',
     );
-  const plans = pieces.map((piece) => ({ piece, plan: planUnit(targetOf(piece, place), io, { visible: o.visible, notices }) }));
+  // The wake's word goes to a session, never to the system's notices: its env file carries none.
+  const plans = pieces.map((piece) => ({ piece, plan: planUnit(targetOf(piece, place), io, { visible: o.visible, notices: notices && piece !== 'wake' }) }));
   const installed: InstalledPiece[] = [];
   const shell = 'The services read PATH and the data directory from this shell, and no other PARLEY_ setting in it (PARLEY_ROOM_SEATS_MAX, say).';
   for (const { piece, plan } of plans) {
@@ -169,6 +183,13 @@ export async function installBackground(
     const base = { piece, envFile, envText: serviceEnvText(plan.env), log: path.join(plan.spec.home, PIECES[piece].log) };
     if (piece === 'runner') {
       installed.push({ ...base, result: await installService(place.runnerHome, place.runner!, io, { dryRun: o.dryRun, visible: o.visible, notices }) });
+      continue;
+    }
+    if (piece === 'wake') {
+      const notes = [
+        'The wake tells a Claude Code session when its seat has something waiting while nobody waits on it, for seats taken with the Crossroom plugin in Claude Code 2.1.224 or newer. Stop a `crossroom wake` running in a terminal: the service runs its own.',
+      ];
+      installed.push({ ...base, result: await installUnit(plan, io, { dryRun: o.dryRun, notes }) });
       continue;
     }
     const notes = [
@@ -188,8 +209,12 @@ export async function installBackground(
     const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
     const until = Date.now() + (o.waitMs ?? START_WAIT_MS);
     for (const p of installed) {
+      if (p.piece === 'wake') {
+        p.answering = null;
+        continue;
+      }
       for (;;) {
-        const now = await (p.piece === 'server' ? live.server() : live.runner());
+        const now = await answers(p.piece, live);
         if (now || Date.now() >= until) {
           p.answering = !!now;
           break;
@@ -236,7 +261,7 @@ export async function backgroundStatus(place: BackgroundPlace, io: ServiceIo, li
       service.tail = service.installed ? (io.fs.read(service.log) ?? '').split('\n').filter(Boolean).slice(-5) : [];
       service.notes.push(`Its service runs from ${path.dirname(envFile)}, not this shell's ${t.home}.`);
     }
-    const answering = piece === 'server' ? await live.server() : await live.runner();
+    const answering = await answers(piece, live);
     const lastStart = Math.max(...service.tail.map((l, i) => (STARTED.test(l) ? i : -1)));
     const waiting = service.installed && service.state === 'running' && service.tail.some((l, i) => i > lastStart && WAITING.test(l));
     out.push({ piece, service, answering, notices: service.installed && noticesInEnvFile(io.fs.read(envFile)), waiting });
@@ -274,6 +299,7 @@ export async function uninstallBackground(place: BackgroundPlace, io: ServiceIo,
 
 const WHAT: Record<Piece, string> = {
   server: 'rooms on this computer',
+  wake: 'waking your sessions',
   host: 'Crossroom Code',
   runner: 'the runner',
 };
@@ -321,9 +347,11 @@ export function installText(r: BackgroundInstall): string {
   return [
     first ? `Set up as ${managerOf(first.platform)}, started now and again at every login:` : 'Nothing was set up.',
     ...r.installed.map(({ piece, result, answering, log }) =>
-      answering
-        ? `  ${WHAT[piece]} (${result.name}): ${piece === 'server' ? `answering at http://127.0.0.1:${SERVER_PORT}` : 'running'}. Log: ${log}`
-        : `  ${WHAT[piece]} (${result.name}): not answering yet. Its log says why: ${log}`,
+      answering === null
+        ? `  ${WHAT[piece]} (${result.name}): started. Log: ${log}`
+        : answering
+          ? `  ${WHAT[piece]} (${result.name}): ${piece === 'server' ? `answering at http://127.0.0.1:${SERVER_PORT}` : 'running'}. Log: ${log}`
+          : `  ${WHAT[piece]} (${result.name}): not answering yet. Its log says why: ${log}`,
     ),
     r.notices
       ? "Each tells you with the system's own notice when something waits for you: an agent's question, a packet to review. `--no-notices` turns that off."
@@ -338,7 +366,8 @@ export function statusText(rows: PieceStatus[]): string {
   const lines = rows.map(({ piece, service, answering, notices, waiting }) => {
     const state = !service.installed ? 'no service' : waiting ? 'running, waiting for a copy started by hand to stop' : service.state;
     const now = waiting || answering === null ? '' : answering ? ', answering' : ', not answering';
-    return `  ${piece.padEnd(7)}${WHAT[piece].padEnd(24)}${state}${now}${service.installed ? `${notices ? ', notices on' : ', notices off'} (${service.name})` : ''}`;
+    const noticeWord = piece === 'wake' ? '' : notices ? ', notices on' : ', notices off';
+    return `  ${piece.padEnd(7)}${WHAT[piece].padEnd(24)}${state}${now}${service.installed ? `${noticeWord} (${service.name})` : ''}`;
   });
   const steps = rows.flatMap((r) => {
     if (!r.service.installed) return [];
@@ -407,7 +436,7 @@ export async function background(args: Args, io: ServiceIo = realIo(), place: Ba
   throw new Usage(`Usage: ${USAGE}`);
 }
 
-const USAGE = 'crossroom background install|status|uninstall [--only server,runner] [--no-notices] [--dry-run] [--visible] [--json]';
+const USAGE = 'crossroom background install|status|uninstall [--only server,wake,runner] [--no-notices] [--dry-run] [--visible] [--json]';
 
 registerCommand({
   name: 'background',
@@ -415,7 +444,7 @@ registerCommand({
   usage: 'crossroom background install|status|uninstall',
   summary: "keep this computer's Crossroom running from login, with the system's own notices",
   more: [
-    { usage: '[--only server,runner] [--no-notices] [--dry-run] [--visible] [--json]', summary: '--visible: on Windows, each in a window' },
+    { usage: '[--only server,wake,runner] [--no-notices] [--dry-run] [--visible] [--json]', summary: '--visible: on Windows, each in a window' },
     { usage: '--only runner', summary: 'the runner alone (what `crossroom runner service` also does)' },
   ],
   order: 145,

@@ -48,6 +48,12 @@ const stateOf = (s: DiscoveredSession): string => {
 /** `claude:<id>`: what `--resume` takes. */
 export const specOf = (s: DiscoveredSession): string => `${s.harness}:${s.nativeId}`;
 
+/** What the RESUME column offers: the spec `--resume` takes, only for a session it would reopen. */
+export const resumeCell = (s: DiscoveredSession): string => (resumable(s).ok ? specOf(s) : s.live ? '(open: paste the line)' : '-');
+
+/** How many sessions the listing shows when `--limit` names none: in all, across every agent. */
+export const SESSIONS_SHOWN = 20;
+
 export interface SessionsView {
   text: string;
   json: Array<{ agent: Harness; id: string; resume: string; folder?: string; title: string; lastActiveAt?: number; open: boolean; resumable: boolean; why?: string }>;
@@ -56,7 +62,10 @@ export interface SessionsView {
 /** The listing as a table and as JSON, sessions Crossroom started for itself left out. */
 export async function sessionsView(o: SessionsOptions, source: SessionSource, now = Date.now(), home = os.homedir()): Promise<SessionsView> {
   const report = await source.report(o);
-  const shown = report.sessions.filter((s) => s.owner !== 'parley');
+  // `--limit` counts every agent's together, newest first (the report keeps up to that many of each).
+  const all = report.sessions.filter((s) => s.owner !== 'parley');
+  const shown = all.slice(0, o.limit ?? SESSIONS_SHOWN);
+  const truncated = report.truncated || all.length > shown.length;
   const json = shown.map((s) => {
     const r = resumable(s);
     return {
@@ -65,7 +74,7 @@ export async function sessionsView(o: SessionsOptions, source: SessionSource, no
       resume: specOf(s),
       ...(s.cwd ? { folder: s.cwd } : {}),
       title: line(s.title),
-      ...(s.lastActiveAt !== undefined ? { lastActiveAt: s.lastActiveAt } : {}),
+      ...(s.lastActiveAt !== undefined ? { lastActiveAt: Math.round(s.lastActiveAt) } : {}),
       open: s.live !== null,
       resumable: r.ok,
       ...(r.ok ? {} : { why: r.why }),
@@ -76,7 +85,7 @@ export async function sessionsView(o: SessionsOptions, source: SessionSource, no
   else {
     const rows = [
       ['AGENT', 'STATE', 'AGE', 'FOLDER', 'TITLE', 'RESUME'],
-      ...shown.map((s) => [AGENT_NAMES[s.harness], stateOf(s), age(now, s.lastActiveAt), folderOf(s.cwd, home), clip(line(s.title), 40), line(specOf(s))]),
+      ...shown.map((s) => [AGENT_NAMES[s.harness], stateOf(s), age(now, s.lastActiveAt), folderOf(s.cwd, home), clip(line(s.title), 40), line(resumeCell(s))]),
     ];
     const widths = rows[0]!.map((_, c) => Math.max(...rows.map((r) => r[c]!.length)));
     for (const r of rows) lines.push(r.map((cell, c) => (c === r.length - 1 ? cell : cell.padEnd(widths[c]!))).join('  '));
@@ -88,7 +97,7 @@ export async function sessionsView(o: SessionsOptions, source: SessionSource, no
     }
     if (!p.ok) lines.push(`${AGENT_NAMES[p.harness]}: could not list sessions. ${line(p.detail ?? '')}`);
   }
-  if (report.truncated) lines.push('More sessions exist. Raise --limit (up to 200), or narrow it with --here or --with.');
+  if (truncated) lines.push('More sessions exist. Raise --limit (up to 200 in all), or narrow it with --here or --with.');
   const first = shown.find((s) => resumable(s).ok);
   if (first) {
     lines.push('', 'Bring one into a room, reopened in a pane of this terminal with the room as its next prompt:');
@@ -114,7 +123,7 @@ function optionsOf(args: Args): SessionsOptions {
     harnesses,
     ...(args.flags.here === true ? { directory: path.resolve(process.cwd()) } : {}),
     ...(args.flags.live === true ? { liveOnly: true } : {}),
-    ...(limitFlag !== undefined ? { limit: Math.min(200, Math.max(1, Number(limitFlag))) } : { limit: 20 }),
+    ...(limitFlag !== undefined ? { limit: Math.min(200, Math.max(1, Number(limitFlag))) } : { limit: SESSIONS_SHOWN }),
   };
 }
 
@@ -124,7 +133,10 @@ registerCommand({
   synopsis: 'crossroom sessions',
   usage: 'crossroom sessions [--with claude,codex,grok] [--here] [--live]',
   summary: 'agent sessions already on this computer, to bring in with --resume',
-  more: [{ usage: '[--limit <n>] [--json]', summary: 'then: crossroom new "<topic>" --resume claude:<id>, or crossroom launch <link> --resume …' }],
+  more: [
+    { usage: '[--limit <n>] [--json]', summary: `the newest ${SESSIONS_SHOWN} in all unless --limit (up to 200)` },
+    { usage: 'then: crossroom new "<topic>" --resume claude:<id>, or crossroom launch <link> --resume …' },
+  ],
   order: 18,
   switches: ['here', 'live'],
   async run(args) {

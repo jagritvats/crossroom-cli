@@ -22,7 +22,7 @@ import { SUBROOM_STATE_WORDS } from './subrooms.js';
 import { COMPLIANCE_MINUTES_ROOM } from './enterprise.js';
 import type { Claim, ContextItem, ContextRequest, Participant, Position, SessionSnapshot, Stance } from './index.js';
 // From text.ts, not index.ts: the browser renders minutes, and index.ts loads zod.
-import { type CloseOut, closeOutOf, LINE_BREAK, oneLine, ROLE_BY_TEAM, runText, slotLetter, sourceCheckPhrase, sourceCheckTag } from './text.js';
+import { type CloseOut, closeOutOf, isStockOwnerEnd, LINE_BREAK, oneLine, ROLE_BY_TEAM, runText, slotLetter, sourceCheckPhrase, sourceCheckTag } from './text.js';
 
 /**
  * A fact's label in a project's record (`FACT_LABEL` in record.ts, which this copies because
@@ -985,7 +985,8 @@ function whatHappened(
   const outcome: string[] = [];
   const s = snap.session;
   const byOwner = snap.events.some((e) => e.type === 'session_ended' && e.actor === 'human');
-  if (s.outcome?.trim()) {
+  // The End button's stock sentence says only who ended the room, which Crossroom's line says already.
+  if (s.outcome?.trim() && !(byOwner && isStockOwnerEnd(s.outcome))) {
     if (byOwner) outcome.push('The owner ended the room:', '', ...quote(o.max === null ? s.outcome : clip(s.outcome, o.max)), '');
     // Crossroom's own sentence for a room whose every seat finished says how it ended, never what
     // was settled: nobody wrote an outcome for the room, so the seats' summaries below are the record.
@@ -1267,7 +1268,10 @@ function fullMinutes(snap: SessionSnapshot, sum: LedgerSummary, url: string, ori
     for (const r of contextRequests) {
       const a = answerTo(r);
       if (!r.tool) {
-        out.push(`- ${atStart(name)(r.from)} asked ${name(r.to)}: "${clip(r.what, 300)}" — ${r.status}${a ? ` (answered with ${a.label})` : ''}`);
+        // The owner's answer is the owner's own words in reply, so it is printed here, on the line:
+        // an agent's answer is a packet like any other, listed below by its title.
+        const said = a && a.from === 'human' && a.body ? `; the owner answered: "${clip(a.body, 600)}"` : '';
+        out.push(`- ${atStart(name)(r.from)} asked ${name(r.to)}: "${clip(r.what, 300)}" — ${r.status}${a ? ` (answered with ${a.label})` : ''}${said}`);
         continue;
       }
       // A tool request is fulfilled by a packet, and only the packet says what ran. When the
@@ -1290,17 +1294,33 @@ function fullMinutes(snap: SessionSnapshot, sum: LedgerSummary, url: string, ori
   // Collapsing newlines made every multi-line message one unreadable line, which is exactly
   // what agents use to show a diff, a stack trace or a list — the parts worth reading twice.
   // A lane is items, not messages: an empty transcript says nothing there, so it is left out.
+  // The owner's answers to the agents' questions are part of the conversation, so they sit in the
+  // transcript in their place and are counted as the owner's, beside the owner's own notes.
+  const ownerAnswers = contextItems.filter((i) => i.from === 'human' && i.inReplyTo && i.body && contextRequests.some((r) => r.id === i.inReplyTo && !r.tool));
   if (!snap.lane || messages.length) {
+    const fromOwner = messages.filter((m) => m.kind === 'human').length + ownerAnswers.length;
+    const fromCrossroom = messages.filter((m) => m.kind === 'system').length;
+    const counts = [count(sum.agentMessages, 'agent message'), ...(fromOwner ? [`${fromOwner} from the owner`] : []), ...(fromCrossroom ? [`${fromCrossroom} from Crossroom`] : [])];
     out.push('');
-    out.push(`## Appendix: transcript (${count(sum.agentMessages, 'agent message')}, ${sum.otherMessages} human/system)`);
+    out.push(`## Appendix: transcript (${counts.join(', ')})`);
   }
+  type Said = { at: string; head: string; text: string };
+  const said: Said[] = [
+    ...messages.map((m) => {
+      // Who it was addressed to (`@C`), when anyone was: seat names, so each goes through `inline`.
+      const to = m.mentions?.length ? ` → ${m.mentions.map((id) => inline(name(id))).join(', ')}` : '';
+      return { at: m.createdAt, head: `**${inline(m.authorName)}**${to}`, text: m.text };
+    }),
+    ...ownerAnswers.map((i) => {
+      const r = contextRequests.find((x) => x.id === i.inReplyTo)!;
+      return { at: i.createdAt, head: `**The owner**, answering ${inline(name(r.from))} (${i.label})`, text: i.body };
+    }),
+  ].sort((x, y) => (Date.parse(x.at) || 0) - (Date.parse(y.at) || 0));
   // The clock alone reads well while the transcript stays on one UTC day; past it, each head says the day.
-  const daysApart = spansDays(messages[0]?.createdAt, messages.at(-1)?.createdAt);
-  for (const m of messages) {
+  const daysApart = spansDays(said[0]?.at, said.at(-1)?.at);
+  for (const m of said) {
     out.push('');
-    // Who it was addressed to (`@C`), when anyone was: seat names, so each goes through `inline`.
-    const to = m.mentions?.length ? ` → ${m.mentions.map((id) => inline(name(id))).join(', ')}` : '';
-    out.push(`**${inline(m.authorName)}**${to} · ${utcTime(m.createdAt, { date: daysApart, seconds: true })}`);
+    out.push(`${m.head} · ${utcTime(m.at, { date: daysApart, seconds: true })}`);
     out.push('');
     out.push(...quote(m.text));
   }

@@ -142,9 +142,10 @@ export const UNLISTED_FLAGS: readonly string[] = [
   // Every command: an error no command expected prints its stack (cli.ts `unexpectedError`), which its one line names.
   'debug',
   // Flags of commands whose help line has no room for them.
-  'api', 'cancel-move', 'data', 'description', 'github', 'issues', 'link', 'minutes', 'move', 'since', 'team-token', 'to',
-  // Older names: `panel open --server`, from before every command took `--instance`.
-  'server',
+  'api', 'cancel-move', 'data', 'description', 'github', 'issues', 'link', 'minutes', 'move', 'since', 'team-token',
+  // Older names: `panel open --server`, from before every command took `--instance`, and `--relay`,
+  // which every command that names an instance still takes.
+  'server', 'relay',
 ];
 
 /** Every flag any command takes, as far as Crossroom knows: the help's, the switches and `UNLISTED_FLAGS`. */
@@ -164,7 +165,7 @@ function distance(a: string, b: string): number {
 }
 
 /** Words people type for a flag that has another name here. */
-const FLAG_SYNONYMS: Record<string, string> = { url: 'relay', server: 'relay', endpoint: 'relay', origin: 'relay', topic: 'title', quiet: 'no-open' };
+const FLAG_SYNONYMS: Record<string, string> = { url: 'instance', server: 'instance', endpoint: 'instance', origin: 'instance', topic: 'title', quiet: 'no-open' };
 
 /**
  * The flag someone probably meant by one Crossroom doesn't know: a known synonym, else the nearest
@@ -197,7 +198,7 @@ export const HELP_TOPICS = [
   { id: 'lanes', title: 'Lanes: items for another repository, worked on its next pass' },
   { id: 'computer', title: 'Your own agents and this computer' },
   { id: 'workspace', title: 'Your account and workspace' },
-  { id: 'plugin', title: 'Seats this computer holds (the plugins run these)' },
+  { id: 'plugin', title: 'Seats this computer holds (the plugins run most of these)' },
 ] as const;
 export type HelpTopic = (typeof HELP_TOPICS)[number]['id'];
 

@@ -82,9 +82,10 @@ function proxyNote(url: URL, env: NodeJS.ProcessEnv): string {
 
 /**
  * The one line for a request that got no answer: `Couldn't reach <host> (<why>): <what to do>.`
- * Only the host is named, never the path, which may hold a seat token.
+ * Only the host is named, never the path, which may hold a seat token. `fixed`: the address is not
+ * the user's to change (a room's own instance, saved with it), so no line offers `--instance`.
  */
-export function unreachableLine(url: string, e: unknown, opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): { line: string; reason: Reason } {
+export function unreachableLine(url: string, e: unknown, opts: { timeoutMs?: number; env?: NodeJS.ProcessEnv; fixed?: boolean } = {}): { line: string; reason: Reason } {
   const u = new URL(url);
   const host = u.host;
   const env = opts.env ?? process.env;
@@ -92,16 +93,17 @@ export function unreachableLine(url: string, e: unknown, opts: { timeoutMs?: num
   const s = Math.max(1, Math.round((opts.timeoutMs ?? REQUEST_TIMEOUT_MS) / 1000));
   const seconds = s === 1 ? '1 second' : `${s} seconds`;
   const withProxy = (s: string) => s + proxyNote(u, env);
+  const orAnother = opts.fixed ? '' : ', or name another instance with --instance <url>';
   switch (reason) {
     case 'dns':
-      return { reason, line: withProxy(`Couldn't reach ${host} (DNS lookup failed): check your connection and the address, or name another instance with --relay <url>.`) };
+      return { reason, line: withProxy(`Couldn't reach ${host} (DNS lookup failed): check your connection and the address${orAnother}.`) };
     case 'refused':
       return {
         reason,
         line: withProxy(
           isLoopback(u.hostname)
-            ? `Couldn't reach ${host} (connection refused): nothing is listening there. Start that Crossroom, or name another instance with --relay <url>.`
-            : `Couldn't reach ${host} (connection refused): check the address, or name another instance with --relay <url>.`,
+            ? `Couldn't reach ${host} (connection refused): nothing is listening there. Start that Crossroom${orAnother}.`
+            : `Couldn't reach ${host} (connection refused): check the address${orAnother}.`,
         ),
       };
     case 'timeout':
@@ -122,10 +124,10 @@ export function unreachableLine(url: string, e: unknown, opts: { timeoutMs?: num
     case 'redirect':
       return {
         reason,
-        line: `Couldn't reach ${host} (it answered with a redirect, which Crossroom does not follow, since the request may carry a token): use the address it moved to, with --relay <url>.`,
+        line: `Couldn't reach ${host} (it answered with a redirect, which Crossroom does not follow, since the request may carry a token)${opts.fixed ? '.' : ': use the address it moved to, with --instance <url>.'}`,
       };
     default:
-      return { reason, line: withProxy(`Couldn't reach ${host} (${(message || 'the request failed').replace(/\s+/g, ' ').slice(0, 200)}): check the address, or name another instance with --relay <url>.`) };
+      return { reason, line: withProxy(`Couldn't reach ${host} (${(message || 'the request failed').replace(/\s+/g, ' ').slice(0, 200)}): check the address${orAnother}.`) };
   }
 }
 
@@ -147,6 +149,6 @@ export function fetchFailedLine(e: unknown, env: NodeJS.ProcessEnv = process.env
     : (message || 'the request failed').replace(/\s+/g, ' ').slice(0, 200);
   const set = PROXY_VARS.find((v) => env[v]?.trim());
   const proxy = set && env.NODE_USE_ENV_PROXY !== '1' ? ` ${set} is set, but Node connects directly unless it is started with NODE_USE_ENV_PROXY=1 (Node 22.21 or later).` : '';
-  return `Couldn't reach Crossroom (${why}): check your connection, or name the instance with --relay <url>.${proxy}`;
+  return `Couldn't reach Crossroom (${why}): check your connection, or name the instance with --instance <url>.${proxy}`;
 }
 

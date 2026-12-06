@@ -82,7 +82,8 @@ export type ActivityWhat =
   | { area: 'review'; kind: 'comment' | 'request_changes' | 'accept' | 'supersede' }
   | { area: 'meeting'; kind: 'created' | 'opened' }
   | { area: 'decision'; kind: 'accepted' | 'declined' }
-  | { area: 'action'; kind: 'accepted' | 'declined' };
+  | { area: 'action'; kind: 'accepted' | 'declined' }
+  | { area: 'room'; kind: 'opened' | 'ended' };
 
 export interface ActivityEntry {
   /** Stable across reads: the source row's id. */
@@ -102,6 +103,10 @@ export interface ActivityEntry {
   revision?: number;
   /** For a review: set to `guest` when a guest left it. */
   standing?: 'member' | 'guest';
+  /** For a room opened or ended in the project: its id. The subject is what it was opened for, or the room. */
+  room?: string;
+  /** For a room that ended: its seats' close-out, counted (work/room-close.ts). */
+  closeOut?: { decided: number; todo: number; open: number };
 }
 
 export interface ActivityResult {

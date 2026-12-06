@@ -8,22 +8,24 @@
  * participants wrote what it prints.
  *
  * - **The room.** One `crossroom ask` or `crossroom new` opened here (its owner token is in the local
- *   store, `pickRoom`), or `--owner-token-file <file>` (or `-` for stdin) holding the room's private
- *   link (`/s/<id>#k=<token>`), never a token in argv where any process on the machine can read it.
+ *   store), one the signed-in account holds (`pickOwnedRoom`: the account's token, which the server
+ *   admits as the owner token), or `--owner-token-file <file>` (or `-` for stdin) holding the room's
+ *   private link (`/s/<id>#k=<token>`), never a token in argv where any process on the machine can read it.
  * - **The token** goes only to the room's own origin, as a header, and no request follows a redirect.
  *   It is never printed.
+ * - **The words.** Without `--json`, one line an event in words a person reads (owner-events.ts), a
+ *   question to you with the command that answers it; `--full` prints each event whole.
  * - **Ends** after the room's `session_ended` (with `--follow`, keeps reading: the owner may still
  *   rule on a claim). A dropped stream is opened again after the last event read, five times in a
  *   row at most. 401, 404 and 410 end it at once: the room is gone or the token does not open it.
  */
 import { readFileSync } from 'node:fs';
 import type { ParleyEvent } from '@parley/shared';
-import { firstLine, slotLetter } from '@parley/shared/text';
-import { type Args, pickRoom, Usage, text } from '../cli.js';
+import { type Args, pickOwnedRoom, Unreachable, Usage, text } from '../cli.js';
 import { unreachableLine } from '../net-errors.js';
 import { relayOrigin } from './credentials.js';
 import { registerCommand } from './index.js';
-import { line } from './project-pick.js';
+import { eventFull, eventWords, type Seats } from './owner-events.js';
 import { probeStatusProtocol } from '../terminal/probe.js';
 import { RoomSignals, Signaller } from '../terminal/room-signals.js';
 import { terminalOf } from '../terminal/sequences.js';
@@ -36,8 +38,16 @@ const RETRIES = 5;
 export interface WatchTarget {
   base: string;
   id: string;
-  owner: string;
+  /** The room's owner token, or for a room the account holds, `account`: the account's token. */
+  owner?: string;
+  account?: string;
+  /** The address is the room's own (saved with it), so a failure offers no other instance. */
+  fixed?: boolean;
 }
+
+/** The header that opens the room: the owner token, or the account's token for a room it holds. */
+const keyHeaders = (t: WatchTarget): Record<string, string> =>
+  t.owner ? { 'x-parley-owner': t.owner } : t.account ? { authorization: `Bearer ${t.account}` } : {};
 
 /** The room a private link names: its origin, its id and its key. Null for anything else. */
 export function privateLinkOf(textIn: string): WatchTarget | null {
@@ -76,8 +86,8 @@ async function targetOf(args: Args): Promise<WatchTarget> {
     if (!t) throw new Usage("That file holds no room's private link (…/s/<id>#k=<key>, as Copy private link makes it).");
     return { ...t, base: relayOrigin(t.base) };
   }
-  const room = pickRoom(args);
-  return { base: room.base, id: room.id, owner: room.owner };
+  const room = await pickOwnedRoom(args);
+  return { base: room.base, id: room.id, fixed: true, ...(room.owner ? { owner: room.owner } : { account: room.account }) };
 }
 
 /** One SSE frame: its event name and data. */
@@ -118,7 +128,7 @@ async function* frames(body: ReadableStream<Uint8Array>, signal?: AbortSignal): 
 }
 
 /** Who acted, by seat letter and name, from the owner's snapshot. */
-export type Seats = Map<string, { slot: number; name: string }>;
+export type { Seats } from './owner-events.js';
 
 function seatsOf(snapshot: unknown): Seats {
   const out: Seats = new Map();
@@ -127,23 +137,12 @@ function seatsOf(snapshot: unknown): Seats {
   return out;
 }
 
-const str = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
-
-/** One readable line for an event: its number, time, kind, who, and a short gist. Participant text, made safe for a terminal. */
-export function eventLine(ev: ParleyEvent, seats: Seats): string {
-  const p = (ev.payload ?? {}) as Record<string, unknown>;
-  const s = seats.get(ev.actor);
-  const who = ev.actor === 'human' ? 'owner' : ev.actor === 'system' ? 'crossroom' : s ? `${slotLetter(s.slot)} ${firstLine(s.name, 40)}` : 'a seat';
-  const gist = str(p.text) ?? str(p.title) ?? str(p.what) ?? str(p.summary) ?? str(p.outcome) ?? str(p.key) ?? '';
-  const time = typeof ev.createdAt === 'string' ? ev.createdAt.slice(11, 19) : '';
-  const head = `#${ev.seq} ${time} ${ev.type} (${line(who)})`;
-  return gist ? `${head}: ${line(firstLine(gist, 120))}` : head;
-}
-
 export interface WatchOptions {
   json: boolean;
   follow: boolean;
   after: number;
+  /** Each event whole (`eventFull`), rather than a line (`eventWords`). */
+  full?: boolean;
   fetchImpl?: typeof fetch;
   write?: (s: string) => void;
   signal?: AbortSignal;
@@ -151,7 +150,7 @@ export interface WatchOptions {
   retryMs?: number;
   /** Shows the room's state in the terminal (terminal/room-signals.ts): titles, notices, OSC 7501. */
   signals?: Signaller | null;
-  /** The readable line for an event, in place of `eventLine`; null prints nothing for it. */
+  /** The readable line for an event, in place of `eventWords`; null prints nothing for it. */
   render?: (ev: ParleyEvent, seats: Seats) => string | null;
 }
 
@@ -160,15 +159,26 @@ export async function watchRoom(t: WatchTarget, o: WatchOptions): Promise<number
   const fetchImpl = o.fetchImpl ?? fetch;
   const write = o.write ?? ((s: string) => process.stdout.write(`${s}\n`));
   const room = `${t.base}/api/sessions/${encodeURIComponent(t.id)}`;
-  const headers = { 'x-parley-owner': t.owner };
+  const headers = keyHeaders(t);
+  const short = t.id.slice(0, 8);
   const refuse = (status: number) => {
     if (status === 401 || status === 404 || status === 410) throw new Usage(`${t.base} has no room ${t.id} that this key opens (it may have been deleted).`);
     throw new Usage(`${t.base} answered ${status} for room ${t.id}.`);
   };
   // The seats' letters and names, for the readable form; `--json` prints events as sent.
   let seats: Seats = new Map();
+  const unreachable = (e: unknown) => {
+    const { line, reason } = unreachableLine(t.base, e, { fixed: t.fixed === true });
+    return new Unreachable(line, reason);
+  };
   if (!o.json) {
-    const snap = await fetchImpl(room, { headers: { ...headers, accept: 'application/json' }, redirect: 'error', signal: o.signal });
+    let snap: Response;
+    try {
+      snap = await fetchImpl(room, { headers: { ...headers, accept: 'application/json' }, redirect: 'error', signal: o.signal });
+    } catch (e) {
+      if (o.signal?.aborted) return 0;
+      throw unreachable(e);
+    }
     if (!snap.ok) refuse(snap.status);
     const body = await snap.json();
     seats = seatsOf(body);
@@ -184,7 +194,7 @@ export async function watchRoom(t: WatchTarget, o: WatchOptions): Promise<number
       res = await fetchImpl(`${room}/events?after=${last}`, { headers: { ...headers, accept: 'text/event-stream' }, redirect: 'error', signal: o.signal });
     } catch (e) {
       if (o.signal?.aborted) return printed;
-      if (++failures > RETRIES) throw new Usage(unreachableLine(t.base, e).line);
+      if (++failures > RETRIES) throw unreachable(e);
       await new Promise((r) => setTimeout(r, o.retryMs ?? 2000));
       continue;
     }
@@ -217,7 +227,7 @@ export async function watchRoom(t: WatchTarget, o: WatchOptions): Promise<number
       const joinedAs = ev.type === 'participant_joined' ? (ev.payload as { name?: unknown } | undefined)?.name : undefined;
       const known = seats.get(ev.actor);
       if (typeof joinedAs === 'string' && known) seats.set(ev.actor, { ...known, name: joinedAs });
-      const shown = o.json ? JSON.stringify(ev) : o.render ? o.render(ev, seats) : eventLine(ev, seats);
+      const shown = o.json ? JSON.stringify(ev) : o.render ? o.render(ev, seats) : o.full ? eventFull(ev, seats, short) : eventWords(ev, seats, short);
       if (shown !== null) write(shown);
       if (o.signals) o.signals.show(o.signals.room.read(ev));
       printed++;
@@ -247,14 +257,14 @@ export async function signallerFor(roomId: string, args: Args, env: NodeJS.Proce
 registerCommand({
   name: 'watch',
   topic: 'follow',
-  usage: 'crossroom watch [<room>] [--json] [--follow]',
-  summary: "a room's events as they happen (--json: one per line), until it ends",
+  usage: 'crossroom watch [<room>] [--full] [--json] [--follow]',
+  summary: "a room's events as they happen, a line each (--full: each whole; --json: as sent), until it ends",
   more: [
     { usage: '[--after <seq>] [--owner-token-file <file>|-]', summary: 'start after an event; a room from its private link' },
     { usage: '[--no-signals]', summary: "in a terminal, the room's state shows as its title, notices and Orca's status (CROSSROOM_SIGNALS=0 turns it off)" },
   ],
   order: 35,
-  switches: ['follow', 'no-signals'],
+  switches: ['follow', 'no-signals', 'full'],
   async run(args) {
     const after = text(args.flags.after);
     if (after !== undefined && !/^\d{1,9}$/.test(after)) throw new Usage('--after takes the number of the last event you have read.');
@@ -267,7 +277,7 @@ registerCommand({
     };
     if (signals) process.once('SIGINT', stop);
     try {
-      await watchRoom(target, { json, follow: args.flags.follow === true, after: Number(after ?? 0), signals });
+      await watchRoom(target, { json, follow: args.flags.follow === true, full: args.flags.full === true, after: Number(after ?? 0), signals });
     } finally {
       process.off('SIGINT', stop);
       signals?.stop();

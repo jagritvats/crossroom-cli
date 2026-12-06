@@ -1,5 +1,5 @@
 /**
- * `crossroom login [--relay <url>]`: sign this machine in to a Crossroom account by
+ * `crossroom login [--instance <url>]`: sign this machine in to a Crossroom account by
  * the relay's device flow, and keep the API token in `~/.parley/credentials.json` (0600),
  * keyed by relay (commands/credentials.ts).
  *
@@ -16,7 +16,7 @@
  *
  * `crossroom logout` (commands/logout.ts) revokes the token and forgets it.
  *
- * `crossroom login status [--relay <url>] [--json]` says which credential the account commands use
+ * `crossroom login status [--instance <url>] [--json]` says which credential the account commands use
  * (`CROSSROOM_API_KEY` from the environment, or this machine's login), for which instance, and as
  * whom the instance knows it. It never prints the key or the token; it exits 1 when there is none
  * or the instance does not accept it.
@@ -87,7 +87,7 @@ const postJson = (body: unknown, headers: Record<string, string> = {}): RequestI
 const said = (a: Answer) => (typeof a.body?.error === 'string' ? a.body.error : `HTTP ${a.status}`);
 
 function started(relay: string, a: Answer): CliLoginStart {
-  if (a.status === 0) throw new Usage(a.why ?? `${relay} did not answer. Check the address, or pass --relay <url>.`);
+  if (a.status === 0) throw new Usage(a.why ?? `${relay} did not answer. Check the address, or pass --instance <url>.`);
   if (a.status !== 201) throw new Usage(a.status === 404 && typeof a.body?.error === 'string' ? a.body.error : `${relay} refused to start a login: ${said(a)}`);
   const b = a.body as Partial<CliLoginStart> | null;
   if (
@@ -140,7 +140,7 @@ export async function loginStatus(args: Args, deps: LoginDeps = realDeps, env: N
   const cred = accountCredential(args, env);
   if (!cred) return { relay: chosenInstance(args, DEFAULT_RELAY, env), via: 'none', accepted: false, who: null, accountId: null };
   const a = await call(deps, `${cred.relay}/api/account`, { headers: { accept: 'application/json', authorization: `Bearer ${cred.token}` }, redirect: 'error' });
-  if (a.status === 0) throw new Usage(a.why ?? `${cred.relay} did not answer. Check the address, or pass --relay <url>.`);
+  if (a.status === 0) throw new Usage(a.why ?? `${cred.relay} did not answer. Check the address, or pass --instance <url>.`);
   const v = a.body as AccountView | null;
   if (a.status !== 200 || !v || v.signedIn !== true) return { relay: cred.relay, via: cred.via, accepted: false, who: null, accountId: null };
   const id = v.identities?.[0];
@@ -149,12 +149,12 @@ export async function loginStatus(args: Args, deps: LoginDeps = realDeps, env: N
 
 /** What `crossroom login status` prints. */
 export function statusText(s: LoginStatus): string {
-  if (s.via === 'none') return `Not signed in to ${s.relay}. Run \`crossroom login --relay ${s.relay}\`, or set ${API_KEY_ENV} to an API key from your account page.`;
+  if (s.via === 'none') return `Not signed in to ${s.relay}. Run \`crossroom login --instance ${s.relay}\`, or set ${API_KEY_ENV} to an API key from your account page.`;
   const where = credentialWhere({ relay: s.relay, token: '', via: s.via });
   if (!s.accepted)
     return s.via === 'env'
       ? `${s.relay} does not accept the key in ${API_KEY_ENV}: it was revoked, has expired, or is for another Crossroom.`
-      : `${s.relay} no longer knows this machine's sign-in (kept in ${where}). Run \`crossroom login --relay ${s.relay}\` again.`;
+      : `${s.relay} no longer knows this machine's sign-in (kept in ${where}). Run \`crossroom login --instance ${s.relay}\` again.`;
   const as = s.who ? ` as ${s.who}` : '';
   return s.via === 'env'
     ? `Using the API key in ${API_KEY_ENV} for ${s.relay}${as}. Account commands use it in place of this machine's login while it is set.`
@@ -162,7 +162,7 @@ export function statusText(s: LoginStatus): string {
 }
 
 export async function login(args: Args, say: (line: string) => void, deps: LoginDeps = realDeps): Promise<LoginResult> {
-  if (args.positional.length) throw new Usage('Usage: crossroom login [--relay <url>] [--no-open] [--json]\n       crossroom login status [--relay <url>] [--json]');
+  if (args.positional.length) throw new Usage('Usage: crossroom login [--instance <url>] [--no-open] [--json]\n       crossroom login status [--instance <url>] [--json]');
   const relay = chosenInstance(args, DEFAULT_RELAY);
   // Read before anything is asked of the relay, so a file this command would refuse to rewrite
   // stops it before a login is started and approved for nothing.
@@ -238,10 +238,10 @@ export function loggedInText(r: LoginResult): string {
 registerCommand({
   name: 'login',
   topic: 'workspace',
-  usage: 'crossroom login [--relay <url>]',
+  usage: 'crossroom login [--instance <url>]',
   summary: 'sign this machine in to your Crossroom account',
   order: 170,
-  forms: [{ usage: 'crossroom login status [--relay <url>]', summary: 'which credential the account commands use, and as whom', order: 170 }],
+  forms: [{ usage: 'crossroom login status [--instance <url>]', summary: 'which credential the account commands use, and as whom', order: 170 }],
   run: async (args, say) => {
     if (args.positional[0] === 'status' && args.positional.length === 1) {
       const s = await loginStatus(args);

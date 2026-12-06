@@ -1,17 +1,23 @@
 /**
- * Crossroom's local copy of what each room it opened on this computer came to: one markdown note
+ * Crossroom's local copy of what each room opened from this computer came to: one markdown note
  * per ended room in `<data>/memory/<roomId>.md`, and `memory/index.json` beside them. Written by the
  * `crossroom` command (`crossroom memory sync`, and implicitly as `ask` starts), never by a server.
  *
  * The rules:
- * - Only rooms whose owner token is in `cli-rooms.json`, on a loopback Crossroom, and never an
- *   end-to-end room: this computer holds no room key for one, and a plain copy here would undo the
- *   encryption its owner chose.
+ * - Only rooms whose owner token is in `cli-rooms.json`, on whatever instance each lives (the hosted
+ *   one, a self-hosted one, this computer's), and never an end-to-end room: this computer holds no
+ *   room key for one, and a plain copy here would undo the encryption its owner chose.
  * - Only ended rooms. A room the server answers as gone (deleted) loses its note on the next sync,
  *   since deleting a room means its record goes.
+ * - The owner token goes only to the origin the room was opened on (`roomBase`: https, or http on
+ *   this computer's loopback), the one that issued it.
  * - The digest is read with the owner token from `GET /api/sessions/:id/minutes?style=digest` and
  *   `LOCAL_COPY_HEADER`, so the copy is not counted as a minutes export: it stays on this computer.
- *   The requests go through `node:http` (`loopbackFetch`), which follows no redirect.
+ *   The requests go through `node:https`/`node:http` (`roomFetch`), which send no `Sec-Fetch-Mode`
+ *   and follow no redirect.
+ * - Notes go into a room only when the owner asks with `--recall`, only into a room on the origin
+ *   each recap was read from (`MemoryEntry.base`), and `ask` says which went to which host and
+ *   where they came from.
  * - Every file is written whole (a temporary file renamed into place), readable by this user only,
  *   and the newest `MEMORY_KEPT` notes are kept.
  *
@@ -28,7 +34,8 @@ import { searchItems, searchTerms } from '@parley/shared/sparse';
 import { oneLine } from '@parley/shared/text';
 import { dataDir, type SavedRoom, savedRooms } from '../cli.js';
 import { insideLocation, sameLocation } from '../paths.js';
-import { loopbackBase, loopbackFetch, type RoomFetch } from './loopback.js';
+import { isLoopbackHost } from './credentials.js';
+import { hostOfBase, type RoomFetch, roomBase, roomFetch } from './room-fetch.js';
 
 /** Notes kept, newest first by when their room ended. */
 export const MEMORY_KEPT = 200;
@@ -58,6 +65,12 @@ export interface MemoryEntry {
 	topic?: string;
 	seats: MemorySeat[];
 	savedAt: string;
+	/**
+	 * The origin of the Crossroom the recap was read from (`roomBase`). A recap goes back into rooms
+	 * on that origin only. Notes kept before this was recorded have none: they were read from this
+	 * computer's own Crossroom, so they go into rooms on this computer's loopback only.
+	 */
+	base?: string;
 }
 
 /** What the caller knows about a room that the server does not say: its directories, topic and each seat's agent. */
@@ -74,7 +87,7 @@ const ID = /^[A-Za-z0-9_-]{1,64}$/;
 const TITLE_MAX = 160;
 const NAME_MAX = 60;
 const DIR_MAX = 400;
-/** How long one request to this computer's Crossroom may take. */
+/** How long one request to a room's Crossroom may take. */
 const REQUEST_MS = 15_000;
 
 export const memoryDir = () => path.join(dataDir(), 'memory');
@@ -100,7 +113,7 @@ function writeWhole(file: string, text: string) {
 
 const isEntry = (e: unknown): e is MemoryEntry => {
 	const x = e as MemoryEntry;
-	return !!x && typeof x.id === 'string' && ID.test(x.id) && typeof x.title === 'string' && typeof x.ended === 'string' && Array.isArray(x.dirs) && Array.isArray(x.seats);
+	return !!x && typeof x.id === 'string' && ID.test(x.id) && typeof x.title === 'string' && typeof x.ended === 'string' && Array.isArray(x.dirs) && Array.isArray(x.seats) && (x.base === undefined || typeof x.base === 'string');
 };
 
 export function readIndex(): MemoryEntry[] {
@@ -137,6 +150,7 @@ export function noteText(entry: MemoryEntry, digest: string): string {
 		`id: ${entry.id}`,
 		`title: ${yaml(entry.title)}`,
 		`ended: ${entry.ended}`,
+		...(entry.base ? [`base: ${yaml(entry.base)}`] : []),
 		...(entry.dirs.length ? ['dirs:', ...entry.dirs.map((d) => `  - ${yaml(d)}`)] : ['dirs: []']),
 		...(entry.topic ? [`topic: ${yaml(entry.topic)}`] : []),
 		'seats:',
@@ -210,9 +224,9 @@ async function get(send: RoomFetch, url: string, headers: Record<string, string>
  * end to end. A room the server no longer has loses its note.
  */
 export async function rememberRoom(room: SavedRoom, options: { fetch?: RoomFetch; hints?: MemoryHints; signal?: AbortSignal } = {}): Promise<RememberResult> {
-	const base = loopbackBase(room.base);
+	const base = roomBase(room.base);
 	if (!base || !ID.test(room.id) || !room.owner) return 'refused';
-	const send = options.fetch ?? loopbackFetch;
+	const send = options.fetch ?? roomFetch;
 	const at = `${base}/api/sessions/${encodeURIComponent(room.id)}`;
 	let snap: { status: number; text: string };
 	try {
@@ -260,6 +274,7 @@ export async function rememberRoom(room: SavedRoom, options: { fetch?: RoomFetch
 			return { letter: slotLetter(p.slot!), name: clip(p.name ?? '', NAME_MAX) || `Seat ${slotLetter(p.slot!)}`, provider: provider ? clip(provider, NAME_MAX) : null };
 		}),
 		savedAt: new Date().toISOString(),
+		base,
 	};
 	writeWhole(noteFile(room.id)!, noteText(entry, digest.text));
 	writeIndex([entry, ...readIndex().filter((e) => e.id !== room.id)]);
@@ -271,21 +286,24 @@ export interface SyncResult {
 	removed: string[];
 	/** Rooms on a Crossroom that did not answer. */
 	unreachable: number;
+	/** The rooms written, by the host each recap was read from. */
+	from: Record<string, string[]>;
 }
 
 /**
- * Brings the notes up to date with the rooms `cli-rooms.json` holds: each server asked once per
- * fifty rooms (`POST /api/sessions/lookup`, as `crossroom rooms` asks), then a note written for each
- * ended room that has none, and removed for each room its server no longer has.
+ * Brings the notes up to date with the rooms `cli-rooms.json` holds, on each instance they live on:
+ * each server asked once per fifty rooms (`POST /api/sessions/lookup`, as `crossroom rooms` asks),
+ * then a note written for each ended room that has none, and removed for each room its server no
+ * longer has.
  */
 export async function syncMemory(options: { fetch?: RoomFetch; rooms?: SavedRoom[]; only?: (room: SavedRoom) => boolean } = {}): Promise<SyncResult> {
-	const send = options.fetch ?? loopbackFetch;
-	const rooms = (options.rooms ?? savedRooms()).filter((r) => loopbackBase(r.base) && ID.test(r.id) && (options.only?.(r) ?? true));
-	const result: SyncResult = { written: [], removed: [], unreachable: 0 };
+	const send = options.fetch ?? roomFetch;
+	const rooms = (options.rooms ?? savedRooms()).filter((r) => roomBase(r.base) && ID.test(r.id) && (options.only?.(r) ?? true));
+	const result: SyncResult = { written: [], removed: [], unreachable: 0, from: {} };
 	const have = new Set(readIndex().map((e) => e.id));
 	const forgotten = forgottenIds();
-	for (const base of new Set(rooms.map((r) => loopbackBase(r.base)!))) {
-		const mine = rooms.filter((r) => loopbackBase(r.base) === base);
+	for (const base of new Set(rooms.map((r) => roomBase(r.base)!))) {
+		const mine = rooms.filter((r) => roomBase(r.base) === base);
 		const found = new Map<string, { status?: string; e2ee?: boolean }>();
 		let reached = true;
 		for (let i = 0; i < mine.length; i += 50) {
@@ -320,8 +338,10 @@ export async function syncMemory(options: { fetch?: RoomFetch; rooms?: SavedRoom
 			}
 			if (s.e2ee || s.status !== 'ended' || have.has(room.id) || forgotten.has(room.id)) continue;
 			const done = await rememberRoom(room, { fetch: send });
-			if (done === 'written') result.written.push(room.id);
-			else if (done === 'gone') result.removed.push(room.id);
+			if (done === 'written') {
+				result.written.push(room.id);
+				(result.from[hostOfBase(base)] ??= []).push(room.id);
+			} else if (done === 'gone') result.removed.push(room.id);
 			else if (done === 'unreachable') result.unreachable++;
 		}
 	}
@@ -420,10 +440,36 @@ export function overlaps(a: string, b: string): boolean {
 	return sameLocation(a, b) || insideLocation(a, b) || insideLocation(b, a);
 }
 
-/** Entries whose directories overlap `dirs`, or that share `topic`, newest first: what `--recall auto` brings. */
-export function relatedNotes(context: { dirs: string[]; topic?: string; exclude?: string }, max = RECALL_AUTO_ROOMS): MemoryEntry[] {
+/** What `--recall` matches notes against: the new room's directories and topic, and the origin of the Crossroom it lives on. */
+export interface RecallContext {
+	dirs: string[];
+	topic?: string;
+	exclude?: string;
+	/** The new room's instance. A recap goes only into a room on the origin it was read from. */
+	base: string;
+}
+
+/**
+ * Whether a note's recap may go into a room on `base`: the note was read from that same origin, or,
+ * for a note kept before origins were recorded (read from this computer's own Crossroom), `base` is
+ * on this computer's loopback.
+ */
+export function fromSameInstance(entry: MemoryEntry, base: string): boolean {
+	const target = roomBase(base);
+	if (!target) return false;
+	if (entry.base === undefined) return isLoopbackHost(new URL(target).hostname);
+	return roomBase(entry.base) === target;
+}
+
+/** Where a note's recap was read from, for saying so: its host, or this computer for a note kept before origins were recorded. */
+export function noteSource(entry: MemoryEntry): string {
+	return entry.base ? hostOfBase(entry.base) : 'this computer';
+}
+
+/** Entries from the same instance whose directories overlap `dirs`, or that share `topic`, newest first: what `--recall auto` brings. */
+export function relatedNotes(context: RecallContext, max = RECALL_AUTO_ROOMS): MemoryEntry[] {
 	return readIndex()
-		.filter((e) => e.id !== context.exclude)
+		.filter((e) => e.id !== context.exclude && fromSameInstance(e, context.base))
 		.filter((e) => (context.topic && e.topic === context.topic) || e.dirs.some((d) => context.dirs.some((t) => overlaps(d, t))))
 		.slice(0, max);
 }
@@ -465,19 +511,27 @@ export function recallText(entries: MemoryEntry[], max = RECALL_MAX): string {
 const NOT_RECALLED = ['<!--', '---', 'Signed by ', '_Deterministic minutes', '[The room]('];
 
 /** The notes `--recall <spec>` names: `auto`, or one room by its id or the start of it. */
-export function recallNotes(spec: string, context: { dirs: string[]; topic?: string; exclude?: string }): MemoryEntry[] {
+export function recallNotes(spec: string, context: RecallContext): MemoryEntry[] {
 	if (spec === 'auto') return relatedNotes(context);
 	const one = findNote(spec);
 	if (!one) throw new RecallError(`No note in ${memoryDir()} has the room id ${clip(spec, 40)}. \`crossroom memory list\` shows them.`);
+	if (!fromSameInstance(one, context.base))
+		throw new RecallError(
+			`The recap of ${one.id} was read from ${noteSource(one)}, and the new room would be on ${hostOfBase(roomBase(context.base) ?? context.base)}: a recap goes only into rooms on the Crossroom it came from. Nothing was opened.`,
+		);
 	return [one];
 }
 
 export class RecallError extends Error {}
 
-/** Posts the recall packet into a room this computer owns (`POST /api/sessions/:id/context`). */
-export async function postRecall(room: SavedRoom, body: string, send: RoomFetch = loopbackFetch): Promise<void> {
-	const base = loopbackBase(room.base);
-	if (!base) throw new RecallError('Notes from earlier rooms go only into a room on this computer.');
+/**
+ * Posts the recall packet into a room this computer holds the owner token of
+ * (`POST /api/sessions/:id/context`), on the instance the room lives on: only when the owner asked
+ * with `--recall`. Answers the host it went to, for the line that says so.
+ */
+export async function postRecall(room: SavedRoom, body: string, send: RoomFetch = roomFetch): Promise<string> {
+	const base = roomBase(room.base);
+	if (!base) throw new RecallError('Notes from earlier rooms go only to a Crossroom at an https address, or one on this computer.');
 	const response = await send(`${base}/api/sessions/${encodeURIComponent(room.id)}/context`, {
 		method: 'POST',
 		headers: owned(room, { 'content-type': 'application/json' }),
@@ -493,6 +547,7 @@ export async function postRecall(room: SavedRoom, body: string, send: RoomFetch 
 		} catch {
 			/* not JSON */
 		}
-		throw new RecallError(`Crossroom refused the notes from earlier rooms: ${clip(message, 200)}`);
+		throw new RecallError(`Crossroom at ${hostOfBase(base)} refused the notes from earlier rooms: ${clip(message, 200)}`);
 	}
+	return hostOfBase(base);
 }

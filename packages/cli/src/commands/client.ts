@@ -30,6 +30,10 @@ import './new.js';
 import './launch.js';
 // A room's events as they happen, from the owner's stream: webhooks' pull side.
 import './watch.js';
+// What a room's owner does from the room's page: answer, say, the room as it stands, and the rest.
+import './owner.js';
+// A seat's role and the room's lead, changed while the room runs.
+import './role.js';
 // Your own agents: set up in one step, and called from anywhere.
 import './agents.js';
 // Lanes: items filed for another repository and worked on its next pass, with less typing than curl.

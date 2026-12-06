@@ -2,13 +2,13 @@
  * `crossroom runner`: standing seats on this machine that answer ask links.
  *
  * The forms, all under this one command:
- * - `crossroom runner init [--relay <url>] [--name <name>] [--team-token -]`: with `--team-token -`, a
+ * - `crossroom runner init [--instance <url>] [--name <name>] [--team-token -]`: with `--team-token -`, a
  *   runner token a team minted on its page is read from stdin, never argv or the
  *   environment, and becomes this runner's identity (`adoptRunnerToken`, runner/connect.ts)
  * - `crossroom runner add <label>=<dir> [--with claude|codex|grok] [--model] [--description] [--brief-file] [--deny <glob>]… [--review <glob>]…`
  *   (a value may also list globs with commas; a brace list's commas are the glob's own)
  * - `crossroom runner [start]`: in the foreground; Ctrl-C drains the running jobs, then stops.
- * - `crossroom runner --relay <url> <label>=<dir> --with claude`: init, add and start in one line.
+ * - `crossroom runner --instance <url> <label>=<dir> --with claude`: init, add and start in one line.
  * - `crossroom runner seats | rotate <label> | pause <label> | resume <label> | remove <label>`
  * - `crossroom runner ledger [--seat] [--since] [--json] | held | approve <hold> | refuse <hold> --reason "…"`
  * - `crossroom runner page [--port]`, `crossroom runner doctor`
@@ -42,6 +42,7 @@ import { FleetControl, withFleetControl } from '../runner/fleet-control.js';
 import { RunnerHost } from '../runner/host.js';
 import { OutboundLedger } from '../runner/ledger.js';
 import { type RunnerPage, startRunnerPage } from '../runner/page.js';
+import { decideHold, pageAddress } from '../runner/page-decide.js';
 import { runnerPaths, RunnerStore } from '../runner/store.js';
 import { isGitRepo } from '../runner/worktree.js';
 import { type Args, driverFlag, text, Usage, VERSION } from '../cli.js';
@@ -99,7 +100,7 @@ export async function initWithTeamToken(
   readStdin: () => Promise<string> = readTokenFromStdin,
 ): Promise<number> {
   if (given !== '-')
-    throw new Usage("Pass the team's runner token on stdin, never in the command line: crossroom runner init --relay <url> --team-token - (then paste it and press Enter, or pipe it in).");
+    throw new Usage("Pass the team's runner token on stdin, never in the command line: crossroom runner init --instance <url> --team-token - (then paste it and press Enter, or pipe it in).");
   const token = await readStdin();
   if (!RUNNER_TOKEN.test(token)) throw new Usage("What arrived on stdin is not a runner token (rt_…). Copy it again from the team's page.");
   try {
@@ -115,6 +116,9 @@ export async function initWithTeamToken(
 export { DEFAULT_RELAY } from './instance.js';
 import { DEFAULT_RELAY } from './instance.js';
 
+/** Whether the command names an instance: `--instance`, or its older name `--relay`. */
+const namesInstance = (args: Args): boolean => Boolean(text(args.flags.instance) ?? text(args.flags.relay));
+
 const defaultName = () =>
   (os.hostname() || 'runner')
     .replace(/[^A-Za-z0-9._-]+/g, '-')
@@ -128,7 +132,7 @@ function mustConfig(home: string): RunnerConfig {
     if (e instanceof ConfigError) throw new Usage(e.message);
     throw e;
   }
-  if (!cfg) throw new Usage(`No runner is set up here yet (${configPath(home)}). Run \`crossroom runner init --relay <url>\` first.`);
+  if (!cfg) throw new Usage(`No runner is set up here yet (${configPath(home)}). Run \`crossroom runner init --instance <url>\` first.`);
   return cfg;
 }
 
@@ -159,7 +163,7 @@ export function init(home: string, flags: Args['flags'], say: (l: string) => voi
       throw e;
     }
   })();
-  const relay = text(flags.relay) ?? existing?.relay ?? DEFAULT_RELAY;
+  const relay = text(flags.instance) ?? text(flags.relay) ?? existing?.relay ?? DEFAULT_RELAY;
   const name = text(flags.name) ?? existing?.name ?? defaultName();
   const cfg: RunnerConfig = { relay: relay.replace(/\/+$/, ''), name, seats: existing?.seats ?? [] };
   save(home, cfg);
@@ -284,7 +288,8 @@ export async function doctorLines(home: string): Promise<{ lines: string[]; ok: 
 /**
  * `service`: run by the background service (`crossroom runner service install`, runner-service.ts).
  * What the runner says goes to `<home>/runner.log`, not a terminal nobody reads, and the page's link,
- * which carries its key, to `<home>/page-link` alone.
+ * which carries its key, to `<home>/page-link` alone. A runner in a terminal prints the link and
+ * writes it there too, so `crossroom runner page`, `approve` and `refuse` reach whichever runner runs.
  */
 async function start(home: string, terminalSay: (l: string) => void, driver?: 'exec' | 'acp', o: { service?: boolean } = {}): Promise<number> {
   const say = o.service ? serviceLog(home) : terminalSay;
@@ -342,9 +347,10 @@ async function start(home: string, terminalSay: (l: string) => void, driver?: 'e
   let page: RunnerPage | null = null;
   if (conn.review) {
     page = await startRunnerPage({ source: conn.review.pageSource({ name: cfg.name }), actions: conn.review.pageActions() });
+    // For `crossroom runner page`, `approve` and `refuse` (page-decide.ts): 0600, in the runner's own home.
+    writePageLink(home, page.url);
     if (o.service) {
       // Never into the log: a log is read, copied and pasted into bug reports, and the link is a key.
-      writePageLink(home, page.url);
       say("Held packets wait for a person on this runner's page (this machine only): `crossroom runner page` prints its link.");
     } else say(`Held packets wait for a person on this runner's page (this machine only; the link carries its key, so keep it to yourself): ${page.url}`);
   }
@@ -359,7 +365,7 @@ async function start(home: string, terminalSay: (l: string) => void, driver?: 'e
    */
   const close = async () => {
     notices?.stop();
-    if (o.service && page) forgetPageLink(home, page.url);
+    if (page) forgetPageLink(home, page.url);
     await page?.close().catch(() => {});
     await effects?.stop().catch(() => {});
     await conn.review?.stop();
@@ -391,16 +397,36 @@ async function start(home: string, terminalSay: (l: string) => void, driver?: 'e
   });
 }
 
+/** Said when no runner here has left its page's link: the page, and every decision, is the running runner's. */
+const NOT_RUNNING =
+  "No runner is running here: the runner's page, and the decisions on what it holds, belong to the running runner. `crossroom runner` starts one, or `crossroom background install --only runner` from login.";
+
 /**
- * Approving checks a held packet again against what its job knew (its deny-by-content index, its
- * checkout's names), which only the process running the job holds: so decisions are the running
- * runner's page's, and these point there.
+ * `crossroom runner approve <hold>` and `refuse <hold> --reason "<why>"`: the page's two buttons,
+ * asked of the running runner's page (page-decide.ts), since only the process running a job can
+ * check a held packet again against what that job knew.
  */
-const ON_THE_PAGE: Record<string, string> = {
-  approve: "Approve held packets on the runner's page: `crossroom runner` prints its link when it starts.",
-  refuse: "Refuse held packets on the runner's page, with the reason its agent is told: `crossroom runner` prints its link when it starts.",
-  page: "The runner's page is served by the running runner: `crossroom runner` prints its link when it starts, and a background service's runner leaves it for `crossroom runner page` while it runs.",
-};
+async function decide(home: string, sub: 'approve' | 'refuse', holdId: string | undefined, flags: Args['flags'], say: (l: string) => void): Promise<number> {
+  if (!holdId) throw new Usage(`Name the held packet: crossroom runner ${sub} <hold>${sub === 'refuse' ? ' --reason "<why>"' : ''}. \`crossroom runner held\` lists them.`);
+  const reason = oneLine(text(flags.reason) ?? '').trim();
+  if (sub === 'refuse' && !reason) throw new Usage(`Say why it is refused, since its agent is told: crossroom runner refuse ${holdId} --reason "<why>"`);
+  const link = readPageLink(home);
+  const page = link ? pageAddress(link) : null;
+  if (!page) {
+    say(NOT_RUNNING);
+    return 2;
+  }
+  const r = await decideHold(page, holdId, sub === 'refuse' ? { action: 'refuse', reason } : { action: 'approve' });
+  if (r.ok) {
+    say(sub === 'approve' ? `Approved ${holdId}: the runner sends it on to the room.` : `Refused ${holdId}: its agent is told why.`);
+    return 0;
+  }
+  if (r.kind === 'unreachable') say("The runner that left its page's link here is not answering, so it has stopped: `crossroom runner` starts it again.");
+  else if (r.kind === 'timeout') say("The runner's page took the request and did not answer within a minute. `crossroom runner held` shows whether it was decided.");
+  else if (r.status === 401) say('The runner that left its page\'s link here has started again since; run the command again.');
+  else say(r.message);
+  return 1;
+}
 
 /** `crossroom runner ledger [--seat <label>] [--since <iso>] [--json]` and `crossroom runner held`: runner.db, read. */
 function readLedger(home: string, what: 'ledger' | 'held', flags: Args['flags']): number {
@@ -429,7 +455,7 @@ function readLedger(home: string, what: 'ledger' | 'held', flags: Args['flags'])
 registerCommand({
   name: 'runner',
   topic: 'computer',
-  usage: 'crossroom runner [start] [--relay <url>]',
+  usage: 'crossroom runner [start] [--instance <url>]',
   summary: "keep standing seats here that answer your team's ask links",
   more: [
     { usage: '[--driver exec|acp]' },
@@ -453,7 +479,7 @@ registerCommand({
     if (envFile) applyServiceEnv(envFile);
     const home = runnerHome();
     const [sub, arg] = args.positional;
-    // The one-liner: `crossroom runner --relay <url> <label>=<dir> --with claude`.
+    // The one-liner: `crossroom runner --instance <url> <label>=<dir> --with claude`.
     if (sub?.includes('=')) {
       const existing = (() => {
         try {
@@ -462,14 +488,14 @@ registerCommand({
           return null;
         }
       })();
-      if (!existing || text(args.flags.relay)) init(home, args.flags, say);
+      if (!existing || namesInstance(args)) init(home, args.flags, say);
       const label = sub.slice(0, sub.indexOf('='));
       if (!mustConfig(home).seats.some((s) => s.label === label)) add(home, sub, args, say);
       return start(home, say, driverFlag(text(args.flags.driver)));
     }
     switch (sub ?? 'start') {
       case 'start':
-        if (text(args.flags.relay)) init(home, args.flags, say);
+        if (namesInstance(args)) init(home, args.flags, say);
         return start(home, say, driverFlag(text(args.flags.driver)), { service: args.flags.service === true });
       case 'service':
         return runnerService(
@@ -485,10 +511,10 @@ registerCommand({
           },
         );
       case 'page': {
-        // A background service's runner writes its page's link here; a runner in a terminal prints it there.
+        // The running runner writes its page's link here, a background service's and a terminal's alike.
         const link = readPageLink(home);
         if (!link) {
-          say(ON_THE_PAGE.page!);
+          say(NOT_RUNNING);
           return 2;
         }
         say("The running runner's page (this machine only; the link carries its key, so keep it to yourself):");
@@ -542,11 +568,10 @@ registerCommand({
       case 'ledger':
       case 'held':
         return readLedger(home, sub === 'held' ? 'held' : 'ledger', args.flags);
+      case 'approve':
+      case 'refuse':
+        return decide(home, sub as 'approve' | 'refuse', arg, args.flags, say);
       default:
-        if (sub && ON_THE_PAGE[sub]) {
-          say(ON_THE_PAGE[sub]!);
-          return 2;
-        }
         throw new Usage(`\`crossroom runner ${sub}\` is not a runner command. \`crossroom help\` lists them.`);
     }
   },

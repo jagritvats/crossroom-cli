@@ -227,6 +227,8 @@ export const WorkEventKind = z.enum([
   'external_update',
   'comment_sent',
   'imported',
+  // A room opened for the item ended (work/room-close.ts): its close-out counts and the recap's address.
+  'room_ended',
 ]);
 export type WorkEventKind = z.infer<typeof WorkEventKind>;
 /** One line of an item's history. `detail` is sealed text: quote it when printing. */
@@ -625,9 +627,58 @@ export interface RoomLink {
   /** The room's status (`live` | `ended`), or null once the room is gone. */
   status: string | null;
   createdAt: string;
+  /** What its seats left when it ended, once Crossroom has noted it: absent for a room still going. */
+  closeOut?: RoomCloseOut;
+}
+/** One line a seat's `finish` left: its own words, and the seat that noted it ("Payments (B)"). */
+export interface CloseOutLine {
+  text: string;
+  by: string;
+}
+/** An action a seat's `finish` left: the task, the seat it names as its owner, and the work made from it. */
+export interface CloseOutAction extends CloseOutLine {
+  /** The seat the action names before a colon ("B: ship the fix"), or null; `text` is then the task alone. */
+  owner: string | null;
+  /** Whom work made from it is delegated to: the owner seat's standing agent or the member bound to it. */
+  delegate: Delegate | null;
+  /** The work item made from it, once one was. */
+  workId: string | null;
+}
+/**
+ * A room's close-out (room step 103): what its seats decided, left to do and left open when they
+ * finished, each a seat's own words (print as text). The counts are what the inbox and the
+ * Activity read; the lines are sealed under the project key.
+ */
+export interface RoomCloseOut {
+  decided: CloseOutLine[];
+  todo: CloseOutAction[];
+  open: CloseOutLine[];
+  /** When work items were made from its actions, or null. */
+  workMadeAt: string | null;
+  /** The recap's path on this Crossroom (`/s/<id>/minutes`). */
+  recap: string;
 }
 export interface RoomLinksResult {
   links: RoomLink[];
+}
+/**
+ * `POST /api/projects/:p/room-links/work` (an editor): make work items from a room's close-out
+ * actions, each starting as proposed, delegated through the action's owner where that resolves, with
+ * the room as its source. `actions` picks them by place (every one not made yet when absent).
+ */
+export const MakeWorkInput = z
+  .object({
+    sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/),
+    // Twelve seats of twenty actions each, at most.
+    actions: z.array(z.number().int().min(0).max(239)).max(240).optional(),
+  })
+  .strict();
+export type MakeWorkInput = z.infer<typeof MakeWorkInput>;
+export interface MakeWorkResult {
+  /** The items made by this call, in the actions' order. */
+  items: WorkItem[];
+  /** The room's link as it stands now, its close-out naming the work made. */
+  link: RoomLink;
 }
 /** The answer to opening a room for a work item: the room, and each seat's link, shown once. */
 export interface DiscussResult {

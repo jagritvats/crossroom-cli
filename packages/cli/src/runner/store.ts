@@ -265,7 +265,7 @@ export class RunnerStore {
   /** The identity, or a refusal that says what to run. */
   requireIdentity(): RunnerIdentity {
     const id = this.identity();
-    if (!id) throw new RunnerStoreError('This runner has no identity yet. Run `crossroom runner init --relay <url>` first.');
+    if (!id) throw new RunnerStoreError('This runner has no identity yet. Run `crossroom runner init --instance <url>` first.');
     return id;
   }
 

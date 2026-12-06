@@ -41,10 +41,10 @@ export function relayOrigin(raw: string): string {
   try {
     u = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(typed) ? typed : `https://${typed}`);
   } catch {
-    throw new Usage(`--relay must be a Crossroom's address, like ${DEFAULT_RELAY}; got "${raw}".`);
+    throw new Usage(`--instance must be a Crossroom's address, like ${DEFAULT_RELAY}; got "${raw}".`);
   }
-  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Usage(`--relay must be an https address, like ${DEFAULT_RELAY}; got "${raw}".`);
-  if (u.username || u.password) throw new Usage('--relay must not carry a user name or a password.');
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') throw new Usage(`--instance must be an https address, like ${DEFAULT_RELAY}; got "${raw}".`);
+  if (u.username || u.password) throw new Usage('--instance must not carry a user name or a password.');
   if (u.protocol === 'http:' && !isLoopbackHost(u.hostname))
     throw new Usage(`Not signing in to ${u.origin} over plain http: the token would cross the network unencrypted. Use its https address.`);
   return u.origin;

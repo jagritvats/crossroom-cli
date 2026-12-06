@@ -1,10 +1,13 @@
 /**
- * Requests to the Crossroom on this computer, for commands that read a room server on the
- * loopback (`crossroom memory`). Through `node:http`, so no `Sec-Fetch-Mode` is sent (a digest read
- * here is never counted as a browser viewing the page), no redirect is followed, and answers are
- * bounded.
+ * Requests to the Crossroom a room lives on, for commands that read or write a room with its owner
+ * token (`crossroom memory`, `ask --recall`): the hosted instance, a self-hosted one, or the one on
+ * this computer. Through `node:https` and `node:http`, so no `Sec-Fetch-Mode` is sent (a digest read
+ * here is never counted as a browser viewing the page), no redirect is followed (the owner token
+ * goes to the room's own origin and nowhere else), and answers are bounded.
  */
 import http from 'node:http';
+import https from 'node:https';
+import { isLoopbackHost } from './credentials.js';
 
 /** What a request needs and what its answer gives: a subset of `fetch` that `app.request` also fits. */
 export interface RoomRequest {
@@ -18,31 +21,44 @@ export type RoomFetch = (url: string, init: RoomRequest) => Promise<{ status: nu
 
 /** The most a room server's answer may be: a `wait` can carry several large packets. */
 const ANSWER_MAX = 8 * 1024 * 1024;
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+/** The longest base a saved room may name. */
+const BASE_MAX = 256;
 
 /**
- * The base as it will be used, or `undefined` when it is not a plain loopback origin: `http:`, one
- * of the three loopback names, a port, no credentials, no path beyond `/`, no query or fragment.
+ * The base as it will be used, or `undefined` when it is not a plain instance origin: `https:`, or
+ * `http:` on this computer's loopback only (an owner token never crosses a network in the clear), no
+ * credentials, no path beyond `/`, no query or fragment.
  */
-export function loopbackBase(raw: unknown): string | undefined {
-	if (typeof raw !== 'string' || raw.length > 64) return undefined;
+export function roomBase(raw: unknown): string | undefined {
+	if (typeof raw !== 'string' || raw.length > BASE_MAX) return undefined;
 	let url: URL;
 	try {
 		url = new URL(raw);
 	} catch {
 		return undefined;
 	}
-	if (url.protocol !== 'http:' || !LOOPBACK_HOSTS.has(url.hostname) || url.username || url.password) return undefined;
+	if (url.username || url.password) return undefined;
+	if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) return undefined;
 	if ((url.pathname !== '/' && url.pathname !== '') || url.search || url.hash || raw.includes('#') || raw.includes('?')) return undefined;
 	return url.origin;
 }
 
-/** Requests to the loopback through `node:http`: no `Sec-Fetch-Mode`, no redirects followed, bounded answers. */
-export const loopbackFetch: RoomFetch = (url, init) =>
+/** The host a base names, for saying where something went: `app.crossroom.dev`, `127.0.0.1:4747`. */
+export function hostOfBase(base: string): string {
+	try {
+		return new URL(base).host;
+	} catch {
+		return base;
+	}
+}
+
+/** Requests through `node:https` or `node:http`: no `Sec-Fetch-Mode`, no redirects followed, bounded answers. */
+export const roomFetch: RoomFetch = (url, init) =>
 	new Promise((resolve, reject) => {
 		const target = new URL(url);
 		const body = init.body;
-		const request = http.request(
+		const send = target.protocol === 'https:' ? https.request : http.request;
+		const request = send(
 			{
 				hostname: target.hostname.replace(/^\[|\]$/g, ''),
 				port: target.port,

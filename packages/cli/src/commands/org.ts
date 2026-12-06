@@ -3,7 +3,7 @@
  *
  * The forms, all under this one command, each signed in with `crossroom login`'s API token for the
  * relay (`~/.parley/credentials.json`):
- * - `crossroom org [list] [--relay <url>] [--json]`: the organisations the account is a member of,
+ * - `crossroom org [list] [--instance <url>] [--json]`: the organisations the account is a member of,
  *   with their teams and projects (`GET /api/orgs`, `GET /api/orgs/:o`).
  * - `crossroom org create <slug> --name "<name>"`: a new organisation, the account its owner
  *   (`POST /api/orgs`).
@@ -28,7 +28,7 @@ import { orgExport } from './org-export.js';
 
 export type { FetchLike };
 
-const USAGE = 'Usage: crossroom org [list] [--relay <url>] [--json] | create <slug> --name "<name>" | invite <org> [--role member|admin|auditor]';
+const USAGE = 'Usage: crossroom org [list] [--instance <url>] [--json] | create <slug> --name "<name>" | invite <org> [--role member|admin|auditor]';
 const ROLES = ['member', 'admin', 'auditor'];
 
 /** The organisation a user named, by slug or id, among the account's own. */
@@ -105,7 +105,7 @@ export async function orgCommand(args: Args, out: (line: string) => void, fetchI
 registerCommand({
   name: 'org',
   topic: 'workspace',
-  usage: 'crossroom org [list] [--relay <url>]',
+  usage: 'crossroom org [list] [--instance <url>]',
   summary: 'your organisations on a relay, with their teams and projects',
   more: [{ usage: 'create <slug> --name "<name>" | invite <org> [--role member|admin|auditor] | export <org> --out <file>' }],
   order: 180,

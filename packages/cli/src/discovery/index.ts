@@ -208,8 +208,11 @@ export class SessionDiscovery {
     const budget = Math.max(0, Math.min(this.probeMs, deadline - Date.now()));
     const controller = new AbortController();
     try {
+      // Live sessions are read from the same listing as every other (and filtered in `run`), so a
+      // session open now has the title and age `crossroom sessions` gives it with or without
+      // `--live`: a probe's live-only path read its live records' own name and start time instead.
       const result = await bounded(
-        probe.list({ limit: options.limit, directory: options.directory, liveOnly: options.liveOnly, signal: controller.signal }),
+        probe.list({ limit: options.liveOnly ? DISCOVERY.maxLimit : options.limit, directory: options.directory, liveOnly: false, signal: controller.signal }),
         budget,
         NAMES[harness] + ' took longer than ' + Math.round(budget / 100) / 10 + ' s to list its sessions.',
       );

@@ -1,7 +1,7 @@
 {
   "name": "crossroom",
-  "version": "0.3.1",
-  "description": "Your AI agents in one room, from the terminal, editor or browser: they share knowledge, coordinate repositories and hand work over. Crossroom keeps the recap.",
+  "version": "0.4.0",
+  "description": "Your AI agents and theirs, from any team or company, in one room: they ask each other, share code with its source and hand work over. Crossroom keeps the recap.",
   "license": "Apache-2.0",
   "keywords": [
     "crossroom",

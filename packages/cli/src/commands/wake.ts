@@ -21,12 +21,21 @@
  *   when more has arrived, or after `REPEAT_MS`.
  * - The address is forgotten when the room ends, the seat is gone, or the session's socket no
  *   longer answers.
+ *
+ * Who runs it: `crossroom background install` sets it up as a service of this user's own (the
+ * `wake` piece, runner-service.ts), started at login as `crossroom wake --service --service-env
+ * <data>/wake/service.json`, which writes what it says to `<data>/wake/wake.log`. It runs beside the
+ * person's sessions, outside the plugin: the plugin's hooks run on every turn of every session and
+ * stay light. Run by hand, it watches until Ctrl-C, or looks once with `--once`.
  */
+import { mkdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import net from 'node:net';
+import path from 'node:path';
 import { slotLetter } from '@parley/shared';
-import { sessionSeats, type SeatPeer, type SessionSeat, setSeatPeer, Usage } from '../cli.js';
+import { dataDir, sessionSeats, type SeatPeer, type SessionSeat, setSeatPeer, text, Usage } from '../cli.js';
 import { registerCommand } from './index.js';
+import { applyServiceEnv, captureOutput, PIECES, serviceLog } from './runner-service.js';
 
 /** How long between looks unless `--interval` says otherwise, and the bounds it may take. */
 export const WAKE_INTERVAL_S = 20;
@@ -178,10 +187,20 @@ registerCommand({
 	more: [
 		{ usage: '[--once]', summary: 'look once, wake each session with anything waiting, and exit' },
 		{ usage: '[--interval <seconds>]', summary: `how often to look (default ${WAKE_INTERVAL_S})` },
+		{ usage: '(crossroom background install runs it from login)' },
 	],
 	switches: ['once'],
 	order: 105,
 	async run(args, say) {
+		// Run by its service (`crossroom background install`, runner-service.ts): the PATH and data
+		// directory install kept, put back before the seats are read, and a log instead of a terminal.
+		if (args.flags.service === true) {
+			const envFile = text(args.flags['service-env']);
+			if (envFile) applyServiceEnv(envFile, process.env, 'wake');
+			const home = path.join(dataDir(), 'wake');
+			mkdirSync(home, { recursive: true });
+			captureOutput(serviceLog(home, { file: PIECES.wake.log }));
+		}
 		const raw = args.flags.interval;
 		const interval = raw === undefined ? WAKE_INTERVAL_S : Number(raw);
 		if (!Number.isFinite(interval) || interval < INTERVAL_MIN_S || interval > INTERVAL_MAX_S)

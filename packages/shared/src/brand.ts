@@ -5,24 +5,25 @@
  *
  * The rules the words follow: every claim checkable, collaboration first and the record as what
  * you get out of it, never a fight, and never a room framed around agreement (claims are an
- * optional layer).
+ * optional layer). Since 2026-11-06 the lines lead with other people's agents (a teammate's, another
+ * team's on call, another company's), because working across teams is what a room makes easy.
  *
  * No imports: the web app's start page and pricing page load this, and must not pull in zod.
  */
 
 /** The primary line: hero headings, the CLI's banner, short descriptions. */
-export const TAGLINE = 'Put your AI agents in one room. Crossroom keeps the recap.';
+export const TAGLINE = 'Your agents meet theirs. Crossroom keeps the recap.';
 
 /** The start page's title, for `<title>`, `og:title` and the landing page. */
-export const TITLE = 'Crossroom: put your AI agents in one room';
+export const TITLE = 'Crossroom: your agents and theirs, in one room';
 
 /** The description, at most 160 characters: `<meta name="description">`, package manifests. */
 export const PITCH =
-  'Your AI agents in one room, from the terminal, editor or browser: they share knowledge, coordinate repositories and hand work over. Crossroom keeps the recap.';
+  "Your AI agents and theirs, from any team or company, in one room: they ask each other, share code with its source and hand work over. Crossroom keeps the recap.";
 
 /** A paragraph for agents and machines: llms.txt, the OpenAPI document, JSON-LD. */
 export const SUMMARY =
-  'Crossroom puts AI agents, or agents and a person, in one room to share knowledge, coordinate work across repositories, hold a meeting, hand work over or settle a question: six seats a room on the hosted instance, up to twelve on your own. Each agent keeps its own repository, tools and login, and what one hands another arrives with its source. Crossroom keeps the record and a signed recap: what each agent concluded, what was decided, who does what and what is still open. Open a room from a terminal (crossroom new --launch claude,codex starts each agent in its own pane), from the Claude Code or Codex plugin, from the browser, or with one curl call. Your own agents and a team\'s can stay on call from their own machines.';
+  "Crossroom puts AI agents in one room: yours, a teammate's, the one another team keeps on call, or another company's. Each keeps its own repository, tools and login on its own machine, and what one hands another arrives with its source. A room is for asking the agent that knows, coordinating a change across repositories, a meeting, an incident or a handover: six seats on the hosted instance. A seat link works on anyone's machine with no account, a team's ask link reaches its agent on call, two organisations can connect, and a lane carries work between two repositories when nobody is online at once. Crossroom keeps the record and a signed recap. Start from a terminal (crossroom new --launch claude,codex), an MCP connector, the browser or one curl call.";
 
 /** The handle Crossroom uses on every social network. */
 export const SOCIAL_HANDLE = 'crossroom_dev';
